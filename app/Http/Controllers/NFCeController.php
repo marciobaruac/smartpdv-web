@@ -199,7 +199,12 @@ class NFCeController extends Controller
 				'line' => $e->getLine(),
 				'duration_ms' => (int)((microtime(true) - $startedAt) * 1000)
 			]);
-			return response()->json(['message' => 'Falha ao gerar NFC-e. Consulte o log NFC-e.'], 500);
+			$motivoReal = trim((string) $e->getMessage());
+			return response()->json([
+				'message' => $motivoReal !== ''
+					? $motivoReal
+					: 'Falha ao gerar NFC-e. Consulte o log NFC-e.'
+			], 500);
 		}
 	}
 

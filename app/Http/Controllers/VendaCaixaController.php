@@ -20,6 +20,7 @@ use App\Models\Orcamento;
 use App\Models\ConfigCartao;
 use App\Models\ContaReceber;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
 class VendaCaixaController extends Controller
 {
@@ -42,6 +43,20 @@ class VendaCaixaController extends Controller
 
     $venda = $request->venda;
     $agendamento_id = $venda['agendamento_id'];
+
+    // LOG DIAGNOSTICO: o que o PDV enviou sobre pagamento/TEF ao salvar a venda.
+    Log::channel('nfce')->info('VendaCaixa salvar.recebido', [
+        'acao'                => $venda['acao'] ?? null,
+        'tipo_pagamento'      => $venda['tipo_pagamento'] ?? null,
+        'tipo_pagamento_1'    => $venda['tipo_pagamento_1'] ?? null,
+        'tipo_pagamento_2'    => $venda['tipo_pagamento_2'] ?? null,
+        'tipo_pagamento_3'    => $venda['tipo_pagamento_3'] ?? null,
+        'valor_total'         => $venda['valor_total'] ?? null,
+        'desconto'            => $venda['desconto'] ?? null,
+        'dinheiro_recebido'   => $venda['dinheiro_recebido'] ?? null,
+        'tem_dados_tef'       => isset($venda['dados_tef']),
+        'dados_tef'           => $venda['dados_tef'] ?? null,
+    ]);
 
     $config = ConfigNota::first();
 
@@ -197,6 +212,15 @@ class VendaCaixaController extends Controller
       'bandeira_cartao_3'             => $venda['bandeira_cartao3'],
       'intencao_venda_id'             => isset($venda['dados_tef']) ? $venda['dados_tef']['intencao_venda_id'] : 0
 
+    ]);
+
+    // LOG DIAGNOSTICO: o que ficou gravado (confirma vinculo com a transacao da maquininha/TEF).
+    Log::channel('nfce')->info('VendaCaixa salvar.gravado', [
+        'venda_id'          => $result->id,
+        'tipo_pagamento'    => $result->tipo_pagamento,
+        'intencao_venda_id' => $result->intencao_venda_id,
+        'estado'            => $result->estado,
+        'valor_total'       => $result->valor_total,
     ]);
 
     // começa operação para gerar previsão de recebimento
