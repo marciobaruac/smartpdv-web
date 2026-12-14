@@ -556,6 +556,14 @@ class ProductController extends Controller
     }
 
     private function _validate(Request $request){
+        // Remove entradas de arquivo malformadas (ex.: campo "file" enviado sem
+        // arquivo ou POST truncado), evitando TypeError em UploadedFile::createFromBase.
+        foreach ($request->files->all() as $key => $file) {
+            if (!$file instanceof \Symfony\Component\HttpFoundation\File\UploadedFile) {
+                $request->files->remove($key);
+            }
+        }
+
         $rules = [
             'nome' => 'required|max:100',
             'valor_venda' => 'required',

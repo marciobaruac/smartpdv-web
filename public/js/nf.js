@@ -718,6 +718,19 @@ function inutilizarnfce() {
     let nInicio = $('#nInicionfce').val();
     let nFinal = $('#nFinalnfce').val();
 
+    if (!$.trim(nInicio) || !$.trim(nFinal)) {
+        swal("Atenção", "Informe o número inicial e o final. Para as faixas importadas use o botão Inutilizar de cada linha.", "warning");
+        return;
+    }
+    if (parseInt(nFinal, 10) < parseInt(nInicio, 10)) {
+        swal("Atenção", "O número final não pode ser menor que o inicial.", "warning");
+        return;
+    }
+    if (!justificativa || $.trim(justificativa).length < 15) {
+        swal("Atenção", "A justificativa deve ter pelo menos 15 caracteres.", "warning");
+        return;
+    }
+
     // $('#preloader3').css('display', 'block');
     $('#btn-inut-3').addClass('spinner')
 
@@ -729,6 +742,10 @@ function inutilizarnfce() {
                 justificativa: justificativa,
                 nInicio: nInicio,
                 nFinal: nFinal,
+                serie: $('#serie_inutnfce').val() || '',
+                ano: $('#ano_inutnfce').val() || '',
+                cnpj_emissor: ($('#cnpj_emissor_inutnfce').val() || '').replace(/\D/g, ''),
+                ie_emissor: ($('#ie_emissor_inutnfce').val() || '').replace(/\D/g, ''),
                 _token: token
             },
             url: path + 'nf/inutilizarnfce',
@@ -760,10 +777,17 @@ function inutilizarnfce() {
                 }
 
                 // $('#preloader3').css('display', 'none');
-                $('#btn-inut-2').removeClass('spinner')
+                $('#btn-inut-3').removeClass('spinner')
 
             }, error: function (e) {
                 console.log(e)
+                $('#btn-inut-3').removeClass('spinner')
+                let msgErr = e.responseJSON || "Erro de comunicação contate o desenvolvedor!";
+                if (typeof msgErr === 'object') {
+                    msgErr = msgErr.infInut ? "[" + msgErr.infInut.cStat + "] " + msgErr.infInut.xMotivo : JSON.stringify(msgErr);
+                }
+                swal("Erro", msgErr, "error")
+                return;
                 swal("Erro", "Erro de comunicação contate o desenvolvedor!", "error")
                 $('#preloader1').css('display', 'none');
             }

@@ -329,6 +329,14 @@ class NotaFiscalController extends Controller
 			$cnpj = str_replace("-", "", $cnpj);
 			$cnpj = str_replace(" ", "", $cnpj);
 
+			// Emissor escolhido na tela de inutilizacao (sem alterar a Config Nota)
+			$cnpjTela = preg_replace('/\D/', '', (string) $request->cnpj_emissor);
+			if (strlen($cnpjTela) === 14) {
+				$cnpj = $cnpjTela;
+			}
+			$ieTela = preg_replace('/\D/', '', (string) $request->ie_emissor);
+			$emissorInut = NfceInutilizacao::dadosEmissor($ieTela !== '' ? $ieTela : null, $cnpj);
+
 			if($this->getNfceProvider() === 'NUVEM_FISCAL'){
 				$nuvem = new NuvemFiscalNfceService();
 				$result = $nuvem->inutilizarNumeracao(
@@ -345,7 +353,7 @@ class NotaFiscalController extends Controller
 				$xMotivo = (string) ($result['motivo_status'] ?? $result['message'] ?? 'Retorno da Nuvem Fiscal');
 
 				if ($cStat === '102') {
-					NfceInutilizacao::create([
+					NfceInutilizacao::create(array_merge([
 						'serie'         => (int) ($request->serie ?: $config->numero_serie_nfce),
 						'numero_inicio' => (int) $request->nInicio,
 						'numero_final'  => (int) $request->nFinal,
@@ -353,7 +361,7 @@ class NotaFiscalController extends Controller
 						'justificativa' => (string) $request->justificativa,
 						'protocolo'     => $result['protocolo'] ?? null,
 						'status'        => 'inutilizado',
-					]);
+					], $emissorInut));
 				}
 
 				return response()->json([
@@ -380,8 +388,26 @@ class NotaFiscalController extends Controller
 			]);
 
 
+			$serieInut = (int) ($request->serie ?: $config->numero_serie_nfce);
 			$result = $nfe_service->inutilizar($config, $request->nInicio, $request->nFinal,
-				$request->justificativa);
+				$request->justificativa, $serieInut);
+
+			// Registra a faixa para o sistema saber o que ja foi inutilizado
+			if (is_array($result) && isset($result['infInut']['cStat']) && (string) $result['infInut']['cStat'] === '102') {
+				try {
+					NfceInutilizacao::create(array_merge([
+						'serie'         => $serieInut,
+						'numero_inicio' => (int) $request->nInicio,
+						'numero_final'  => (int) $request->nFinal,
+						'ano'           => (int) ($request->ano ?: date('Y')),
+						'justificativa' => (string) $request->justificativa,
+						'protocolo'     => $result['infInut']['nProt'] ?? null,
+						'status'        => 'inutilizado',
+					], $emissorInut, NfceInutilizacao::dadosXml($nfe_service->ultimoXmlInutilizacao)));
+				} catch (\Exception $e) {
+					// nao impede o retorno da SEFAZ
+				}
+			}
 			// return response()->json($result, 200);
 			echo json_encode($result);
 		}catch(\Exception $e){

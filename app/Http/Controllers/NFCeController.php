@@ -453,7 +453,9 @@ class NFCeController extends Controller
 		try {
 
 			$public = getenv('SERVIDOR_WEB') ? 'public/' : '';
-			$xmlPath = $this->resolverCaminhoXmlNfce($public, (int) $venda->id, (string) $venda->chave);
+			// caminho absoluto primeiro: com SERVIDOR_WEB=1 o relativo aponta para public/public
+			$xmlPath = $this->resolverCaminhoXmlNfce(public_path() . '/', (int) $venda->id, (string) $venda->chave)
+				?? $this->resolverCaminhoXmlNfce($public, (int) $venda->id, (string) $venda->chave);
 			if($xmlPath === null){
 				return response("Arquivo XML não encontrado!!", 404);
 			}
@@ -1386,6 +1388,120 @@ class NFCeController extends Controller
 				'message' => $e->getMessage(),
 			]);
 			throw $e;
+		}
+	}
+
+	/**
+	 * Envia de novo a NFC-e PENDENTE com a MESMA chave (XML assinado salvo em xml_nfce),
+	 * sem gerar numero novo. Antes consulta a chave: se ja estiver autorizada so recupera.
+	 * Usado pela tela de inutilizacao (vendas/list).
+	 */
+	public function reenviarChaveAntiga(Request $request)
+	{
+		$traceId = uniqid('nfce_reenv_', true);
+		$cwdOriginal = getcwd();
+		try {
+			// O XML e lido/gravado com caminho relativo ($public . 'xml_nfce/'). Com SERVIDOR_WEB=1 o
+			// servidor web roda dentro de public/ e o caminho vira public/public/xml_nfce: ajusta a pasta.
+			$publicRel = getenv('SERVIDOR_WEB') ? 'public/' : '';
+			@chdir($publicRel === 'public/' ? base_path() : public_path());
+
+			$venda = VendaCaixa::find((int) $request->id);
+			if (!$venda) {
+				return response()->json(['ok' => false, 'message' => 'Venda não encontrada.'], 404);
+			}
+			$chave = preg_replace('/\D/', '', (string) $venda->chave);
+			if (strlen($chave) !== 44) {
+				return response()->json(['ok' => false, 'message' => 'Venda sem chave de acesso: não há NFC-e antiga para enviar.'], 422);
+			}
+			if ((string) $venda->estado === 'APROVADO') {
+				return response()->json(['ok' => true, 'aprovado' => true, 'estado' => 'APROVADO', 'message' => 'Esta NFC-e já está APROVADA no sistema.']);
+			}
+
+			$config = ConfigNota::first();
+			if (!$config) {
+				return response()->json(['ok' => false, 'message' => 'Configuração fiscal não encontrada.'], 500);
+			}
+			$cnpj = preg_replace('/\D/', '', (string) $config->cnpj);
+			$nfe_service = new NFCeService([
+				"atualizacao" => date('Y-m-d h:i:s'),
+				"tpAmb" => (int)$config->ambiente,
+				"razaosocial" => $config->razao_social,
+				"siglaUF" => $config->UF,
+				"cnpj" => $cnpj,
+				"schemes" => "PL_009_V4",
+				"versao" => "4.00",
+				"tokenIBPT" => "AAAAAAA",
+				"CSC" => $config->csc,
+				"CSCid" => $config->csc_id
+			]);
+			$public = getenv('SERVIDOR_WEB') ? 'public/' : '';
+
+			if ($this->getNfceProvider() === 'NUVEM_FISCAL') {
+				$ret = $this->validarStatusRealNuvemParaVendaCaixa($venda, $config, $public);
+				return response()->json([
+					'ok' => strpos($ret, 'Erro') !== 0,
+					'aprovado' => (string) $venda->estado === 'APROVADO',
+					'estado' => (string) $venda->estado,
+					'message' => $ret,
+				]);
+			}
+
+			// 1) ja autorizada na SEFAZ? (recupera sem reenviar)
+			$protocolo = $this->consultarSefazAntesDeReenviar($nfe_service, $venda, $public, $traceId);
+			if ($protocolo !== null) {
+				return response()->json([
+					'ok' => true, 'aprovado' => true, 'estado' => 'APROVADO', 'protocolo' => $protocolo,
+					'message' => 'A chave já estava autorizada na SEFAZ. Venda marcada como APROVADA. Protocolo ' . $protocolo . '.',
+				]);
+			}
+
+			// 2) transmite o XML assinado antigo, mesma chave
+			$xmlPath = $this->resolverCaminhoXmlNfce($public, (int) $venda->id, $chave);
+			if ($xmlPath === null) {
+				foreach ([$chave . '.xml', $venda->id . '.xml', (string) $venda->path_xml] as $nome) {
+					foreach ([public_path('xml_nfce/' . $nome), base_path('xml_nfce/' . $nome)] as $cand) {
+						if ($nome !== '' && $nome !== '.xml' && is_file($cand)) { $xmlPath = $cand; break 2; }
+					}
+				}
+			}
+			$xml = $xmlPath !== null ? (string) @file_get_contents($xmlPath) : '';
+			if (trim($xml) === '') {
+				return response()->json(['ok' => false, 'message' => 'XML assinado da NFC-e não encontrado em xml_nfce (chave ' . $chave . ').'], 422);
+			}
+			if (preg_match('/<NFe\b.*<\/NFe>/s', $xml, $m)) {
+				$xml = $m[0];
+			}
+			if (strpos($xml, 'Id="NFe' . $chave . '"') === false || strpos($xml, '<Signature') === false) {
+				return response()->json(['ok' => false, 'message' => 'O XML salvo não é o assinado desta chave; não foi enviado.'], 422);
+			}
+
+			$res = (string) $nfe_service->transmitirNfce($xml, $chave);
+			Log::channel('nfce')->info('NFC-e reenviar chave antiga', ['trace_id' => $traceId, 'venda_id' => $venda->id, 'chave' => $chave, 'resultado' => $res]);
+
+			if (preg_match('/^\d{15}$/', trim($res))) {
+				$venda->chave = $chave;
+				$venda->path_xml = $chave . '.xml';
+				$venda->estado = 'APROVADO';
+				$venda->save();
+				return response()->json([
+					'ok' => true, 'aprovado' => true, 'estado' => 'APROVADO', 'protocolo' => trim($res),
+					'message' => 'NFC-e autorizada com a chave antiga. Protocolo ' . trim($res) . '.',
+				]);
+			}
+
+			// nao altera o estado da venda (continua PENDENTE)
+			return response()->json([
+				'ok' => false, 'aprovado' => false, 'estado' => (string) $venda->estado,
+				'message' => 'SEFAZ não autorizou: ' . preg_replace('/^Erro:\s*/', '', $res),
+			], 422);
+		} catch (\Throwable $e) {
+			Log::channel('nfce')->error('NFC-e reenviar chave antiga exception', ['trace_id' => $traceId, 'message' => $e->getMessage()]);
+			return response()->json(['ok' => false, 'message' => $e->getMessage()], 500);
+		} finally {
+			if ($cwdOriginal) {
+				@chdir($cwdOriginal);
+			}
 		}
 	}
 

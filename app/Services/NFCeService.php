@@ -2006,7 +2006,11 @@ Log::info('NFC-e | Cálculo de pagamento', [
                 if ($cStat == '101' || $cStat == '135' || $cStat == '155') {
                     //SUCESSO PROTOCOLAR A SOLICITAÇÂO ANTES DE GUARDAR
                     $xml = Complements::toAuthorize($this->tools->lastRequest, $response);
-                    file_put_contents($public . 'xml_nfce_cancelada/' . $chave . '.xml', $xml);
+                    $dirCancelada = $public . 'xml_nfce_cancelada/';
+                    if (!is_dir($dirCancelada)) {
+                        @mkdir($dirCancelada, 0775, true);
+                    }
+                    @file_put_contents($dirCancelada . $chave . '.xml', $xml);
 
                     return $arr;
                 } else {
@@ -2059,7 +2063,11 @@ Log::info('NFC-e | Cálculo de pagamento', [
                 if ($cStat == '101' || $cStat == '135' || $cStat == '155') {
                     //SUCESSO PROTOCOLAR A SOLICITAÇÂO ANTES DE GUARDAR
                     $xml = Complements::toAuthorize($this->tools->lastRequest, $response);
-                    file_put_contents($public . 'xml_nfce_cancelada/' . $chave . '.xml', $xml);
+                    $dirCancelada = $public . 'xml_nfce_cancelada/';
+                    if (!is_dir($dirCancelada)) {
+                        @mkdir($dirCancelada, 0775, true);
+                    }
+                    @file_put_contents($dirCancelada . $chave . '.xml', $xml);
 
                     return $arr;
                 } else {
@@ -2119,7 +2127,11 @@ Log::info('NFC-e | Cálculo de pagamento', [
                 if ($cStat == '101' || $cStat == '135' || $cStat == '155') {
                     //SUCESSO PROTOCOLAR A SOLICITAÇÂO ANTES DE GUARDAR
                     $xml = Complements::toAuthorize($this->tools->lastRequest, $response);
-                    file_put_contents($public . 'xml_nfce_cancelada/' . $chave . '.xml', $xml);
+                    $dirCancelada = $public . 'xml_nfce_cancelada/';
+                    if (!is_dir($dirCancelada)) {
+                        @mkdir($dirCancelada, 0775, true);
+                    }
+                    @file_put_contents($dirCancelada . $chave . '.xml', $xml);
 
                     return $arr;
                 } else {
@@ -2277,10 +2289,103 @@ Log::info('NFC-e | Cálculo de pagamento', [
             $arr = $stdCl->toArray();
             $json = $stdCl->toJson();
 
+            // Guarda o procInutNFe (pedido assinado + retorno da SEFAZ) para o contador
+            $this->ultimoXmlInutilizacao = null;
+            if (isset($arr['infInut']['cStat']) && (string) $arr['infInut']['cStat'] === '102') {
+                try {
+                    $this->ultimoXmlInutilizacao = Complements::toAuthorize($this->tools->lastRequest, $response);
+                } catch (\Exception $e) {
+                    Log::channel('nfce')->error('NFC-e inutilizacao.procInutNFe', ['erro' => $e->getMessage()]);
+                }
+            }
+
             return $arr;
         } catch (\Exception $e) {
             return $e->getMessage();
         }
+    }
+
+    /** procInutNFe da ultima inutilizacao aprovada (null se nao houve). */
+    public $ultimoXmlInutilizacao = null;
+
+    /**
+     * Monta o procInutNFe de uma inutilizacao antiga cujo retorno nao foi salvo.
+     * O pedido (inutNFe) e refeito e assinado com o certificado da empresa; o retorno
+     * (retInutNFe) e montado com o protocolo, a data e os dados gravados no sistema.
+     * O verAplic fica "RECONSTRUIDO" e um comentario no topo indica a origem.
+     */
+    public function montarXmlInutilizacao($inut, int $tpAmb, string $siglaUF = 'MT'): string
+    {
+        $ufs = ['RO'=>11,'AC'=>12,'AM'=>13,'RR'=>14,'PA'=>15,'AP'=>16,'TO'=>17,'MA'=>21,'PI'=>22,'CE'=>23,
+            'RN'=>24,'PB'=>25,'PE'=>26,'AL'=>27,'SE'=>28,'BA'=>29,'MG'=>31,'ES'=>32,'RJ'=>33,'SP'=>35,
+            'PR'=>41,'SC'=>42,'RS'=>43,'MS'=>50,'MT'=>51,'GO'=>52,'DF'=>53];
+        $cUF = $ufs[strtoupper($siglaUF)] ?? 51;
+
+        $cnpj = preg_replace('/\D/', '', (string) ($inut->cnpj ?: $this->config['cnpj'] ?? ''));
+        if (strlen($cnpj) !== 14) {
+            throw new \Exception('CNPJ do emissor ausente na inutilizacao #' . $inut->id);
+        }
+        if (empty($inut->protocolo)) {
+            throw new \Exception('Inutilizacao #' . $inut->id . ' sem protocolo.');
+        }
+
+        $ano = substr((string) ((int) $inut->ano ?: date('Y')), -2);
+        $serie = (int) $inut->serie;
+        $nIni = (int) $inut->numero_inicio;
+        $nFin = (int) $inut->numero_final;
+        $xJust = \NFePHP\Common\Strings::replaceUnacceptableCharacters((string) $inut->justificativa);
+        $ns = 'http://www.portalfiscal.inf.br/nfe';
+
+        $id = 'ID' . $cUF . $ano . $cnpj . '65'
+            . str_pad((string) $serie, 3, '0', STR_PAD_LEFT)
+            . str_pad((string) $nIni, 9, '0', STR_PAD_LEFT)
+            . str_pad((string) $nFin, 9, '0', STR_PAD_LEFT);
+
+        $dados = "<tpAmb>$tpAmb</tpAmb>"
+            . "<xServ>INUTILIZAR</xServ>"
+            . "<cUF>$cUF</cUF>"
+            . "<ano>$ano</ano>"
+            . "<CNPJ>$cnpj</CNPJ>"
+            . "<mod>65</mod>"
+            . "<serie>$serie</serie>"
+            . "<nNFIni>$nIni</nNFIni>"
+            . "<nNFFin>$nFin</nNFFin>";
+
+        $msg = "<inutNFe xmlns=\"$ns\" versao=\"4.00\"><infInut Id=\"$id\">"
+            . $dados . "<xJust>" . htmlspecialchars($xJust, ENT_XML1) . "</xJust>"
+            . "</infInut></inutNFe>";
+
+        $request = \NFePHP\Common\Signer::sign(
+            $this->certificate, $msg, 'infInut', 'Id', OPENSSL_ALGO_SHA1, [true, false, null, null]
+        );
+        $request = \NFePHP\Common\Strings::clearXmlString($request, true);
+
+        $dh = $inut->created_at
+            ? \Carbon\Carbon::parse($inut->created_at)->format('Y-m-d\TH:i:sP')
+            : date('Y-m-d\TH:i:sP');
+
+        $retorno = "<retInutNFe xmlns=\"$ns\" versao=\"4.00\"><infInut>"
+            . "<tpAmb>$tpAmb</tpAmb>"
+            . "<verAplic>RECONSTRUIDO</verAplic>"
+            . "<cStat>102</cStat>"
+            . "<xMotivo>Inutilizacao de numero homologado</xMotivo>"
+            . "<cUF>$cUF</cUF>"
+            . "<ano>$ano</ano>"
+            . "<CNPJ>$cnpj</CNPJ>"
+            . "<mod>65</mod>"
+            . "<serie>$serie</serie>"
+            . "<nNFIni>$nIni</nNFIni>"
+            . "<nNFFin>$nFin</nNFFin>"
+            . "<dhRecbto>$dh</dhRecbto>"
+            . "<nProt>" . preg_replace('/\D/', '', (string) $inut->protocolo) . "</nProt>"
+            . "</infInut></retInutNFe>";
+
+        $xml = Complements::toAuthorize($request, $retorno);
+
+        $aviso = '<!-- XML reconstruido pelo sistema a partir do protocolo ' . $inut->protocolo
+            . ' gravado em ' . $dh . '. O retorno original da SEFAZ nao foi armazenado; '
+            . 'confira o protocolo no portal da SEFAZ. -->';
+        return preg_replace('/^(<\?xml[^>]*\?>)/', '$1' . $aviso, $xml, 1);
     }
 
 

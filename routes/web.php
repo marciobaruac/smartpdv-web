@@ -682,6 +682,7 @@ Route::group(['prefix' => 'nfce'],function(){
 	Route::get('/gerarXml/{id}', 'NFCeController@gerarXml');
 	Route::get('/gerarArquivo', 'NFCeController@gerarArquivo');
 	Route::post('/reprocessamento', 'NFCeController@reprocessamento');
+	Route::post('/reenviarChaveAntiga', 'NFCeController@reenviarChaveAntiga');
 	// Route::post('/consultar', 'NotaFiscalController@consultar');
 	// Route::get('/teste', 'NotaFiscalController@teste');
 });
@@ -1069,6 +1070,10 @@ Route::group(['prefix' => 'frenteCaixa'],function(){
 	Route::get('/relatorioFiltro/{data1}/{data2}', 'FrontBoxController@relatorioFiltro');
 	Route::post('/importarNumerosInutilizacao', 'FrontBoxController@importarNumerosInutilizacao');
 	Route::post('/gravarInutilizados', 'FrontBoxController@gravarInutilizadosNfce');
+	Route::get('/inutilizacoesSemIe', 'FrontBoxController@inutilizacoesSemIe');
+	Route::post('/preencherIeInutilizacoes', 'FrontBoxController@preencherIeInutilizacoes');
+	Route::get('/xmlInutilizacoes', 'FrontBoxController@xmlInutilizacoes');
+	Route::post('/xmlInutilizacoes', 'FrontBoxController@xmlInutilizacoes');
 
 
 

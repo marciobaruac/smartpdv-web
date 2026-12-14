@@ -110,6 +110,13 @@
 					</a>
 				</div>
 
+				<div class="col-lg-3 col-xl-3">
+					<a style="width: 100%; margin-top: 10px;" href="#!" id="btn-gerar-lote-nfce" onclick="gerarNFCeLote()" class="btn btn-light-success spinner-white spinner-right">
+						<i class="las la-file-invoice"></i>
+						GERAR NFC-E EM LOTE
+					</a>
+				</div>
+
 
 			</div>
 
@@ -171,7 +178,13 @@
 													<table class="datatable-table" style="max-width: 100%; overflow: scroll">
 														<thead class="datatable-head">
 															<tr class="datatable-row" style="left: 0px;">
-																<th data-field="OrderID" class="datatable-cell datatable-cell-sort"><span style="width: 70px;">#</span></th>
+																<th class="datatable-cell"><span style="width: 40px;">
+																		<label class="checkbox checkbox-outline checkbox-primary mb-0" title="Selecionar todas">
+																			<input type="checkbox" id="check_todos_lote_nfce" onchange="marcarTodosLoteNFCe(this.checked)">
+																			<span></span>
+																		</label>
+																	</span></th>
+																	<th data-field="OrderID" class="datatable-cell datatable-cell-sort"><span style="width: 70px;">#</span></th>
 																<th data-field="OrderID" class="datatable-cell datatable-cell-sort"><span style="width: 100px;">Cliente</span></th>
 																<th data-field="Country" class="datatable-cell datatable-cell-sort"><span style="width: 100px;">Data</span></th>
 																<th data-field="ShipDate" class="datatable-cell datatable-cell-sort"><span style="width: 100px;">Tipo de pagamento</span></th>
@@ -191,7 +204,8 @@
 															@foreach($vendas as $v)
 
 															<tr class="datatable-row" style="left: 0px; @if($v->estado == 'REJEITADO') background: #ffcdd2; @elseif($v->estado == 'APROVADO') background: #a7ffeb; @endif">
-																<td class="datatable-cell"><span class="codigo" style="width: 70px;">{{$v->id}}</span>
+																<td class="datatable-cell"><span style="width: 40px;">@if($v->estado != 'APROVADO')<label class="checkbox checkbox-outline checkbox-primary mb-0"><input type="checkbox" class="check-venda-lote-nfce" value="{{$v->id}}"><span></span></label>@endif</span></td>
+																	<td class="datatable-cell"><span class="codigo" style="width: 70px;">{{$v->id}}</span>
 																</td>
 																<td class="datatable-cell"><span class="codigo" style="width: 100px;">{{ $v->cliente->razao_social ?? 'NAO IDENTIFCADO' }}</span>
 																</td>
@@ -1054,6 +1068,177 @@
 				: '<span class="badge badge-light-danger" title="' + mensagem + '">Erro</span>';
 			row.find('.pdv-status-inut-nfce').html(badge);
 		}
+	}
+</script>
+
+<!-- Modal de progresso da geração em lote -->
+<div class="modal fade" id="modal-lote-nfce" data-backdrop="static" data-keyboard="false" tabindex="-1" role="dialog" aria-hidden="true">
+	<div class="modal-dialog modal-lg" role="document">
+		<div class="modal-content">
+			<div class="modal-header">
+				<h5 class="modal-title">Gerando NFC-e em lote</h5>
+			</div>
+			<div class="modal-body">
+				<div class="progress mb-3" style="height: 22px;">
+					<div id="lote_nfce_barra" class="progress-bar progress-bar-striped progress-bar-animated bg-success" role="progressbar" style="width: 0%;">0%</div>
+				</div>
+				<p id="lote_nfce_status" class="text-primary mb-2">Preparando...</p>
+				<div style="max-height: 300px; overflow-y: auto; border: 1px solid #e4e6ef; border-radius: 4px;">
+					<table class="table table-sm table-hover mb-0">
+						<thead>
+							<tr>
+								<th style="width: 90px;">Venda</th>
+								<th>Resultado</th>
+							</tr>
+						</thead>
+						<tbody id="lote_nfce_resultados"></tbody>
+					</table>
+				</div>
+			</div>
+			<div class="modal-footer">
+				<button type="button" id="btn-fechar-lote-nfce" class="btn btn-light-danger font-weight-bold" style="display: none;" onclick="location.reload()">Fechar</button>
+			</div>
+		</div>
+	</div>
+</div>
+
+<script>
+	function marcarTodosLoteNFCe(marcado) {
+		$('.check-venda-lote-nfce').prop('checked', marcado);
+	}
+
+	$(document).on('change', '.check-venda-lote-nfce', function () {
+		let total = $('.check-venda-lote-nfce').length;
+		let marcados = $('.check-venda-lote-nfce:checked').length;
+		$('#check_todos_lote_nfce').prop('checked', total > 0 && total === marcados);
+	});
+
+	function gerarNFCeLote() {
+		let ids = [];
+		$('.check-venda-lote-nfce:checked').each(function () {
+			ids.push($(this).val());
+		});
+
+		if (ids.length === 0) {
+			swal("Atenção", "Selecione ao menos uma venda para gerar a NFC-e.", "warning");
+			return;
+		}
+
+		swal({
+			title: "Gerar NFC-e em lote?",
+			text: "Serão enviadas " + ids.length + " venda(s) para a Sefaz, uma de cada vez. Não feche a janela durante o processo.",
+			icon: "warning",
+			buttons: ["Cancelar", "Gerar"],
+			dangerMode: false
+		}).then((sim) => {
+			if (!sim) return;
+			processarLoteNFCe(ids);
+		});
+	}
+
+	function processarLoteNFCe(ids) {
+		let token = $('#_token').val();
+		let total = ids.length;
+		let indice = 0;
+		let sucessos = 0;
+		let erros = 0;
+
+		$('#lote_nfce_resultados').html('');
+		$('#lote_nfce_status').text('Iniciando...');
+		$('#lote_nfce_barra').css('width', '0%').text('0%');
+		$('#btn-fechar-lote-nfce').hide();
+		$('#btn-gerar-lote-nfce').addClass('spinner disabled');
+		$('#modal-lote-nfce').modal('show');
+
+		function atualizarBarra() {
+			let pct = Math.round((indice / total) * 100);
+			$('#lote_nfce_barra').css('width', pct + '%').text(pct + '%');
+		}
+
+		function registrar(vendaId, ok, mensagem) {
+			let badge = ok
+				? '<span class="badge badge-light-success">OK</span>'
+				: '<span class="badge badge-light-danger">Erro</span>';
+			$('#lote_nfce_resultados').append(
+				'<tr><td><strong>' + vendaId + '</strong></td><td>' + badge + ' ' + mensagem + '</td></tr>'
+			);
+		}
+
+		function finalizar() {
+			$('#lote_nfce_barra').css('width', '100%').text('100%');
+			$('#lote_nfce_barra').removeClass('progress-bar-animated');
+			$('#lote_nfce_status').html('Concluído: <strong class="text-success">' + sucessos + ' gerada(s)</strong>, <strong class="text-danger">' + erros + ' com erro</strong>.');
+			$('#btn-fechar-lote-nfce').show();
+			$('#btn-gerar-lote-nfce').removeClass('spinner disabled');
+		}
+
+		function processarProxima() {
+			if (indice >= total) {
+				finalizar();
+				return;
+			}
+
+			let vendaId = ids[indice];
+			$('#lote_nfce_status').text('Processando venda ' + vendaId + ' (' + (indice + 1) + ' de ' + total + ')...');
+
+			$.ajax({
+				type: 'POST',
+				url: path + 'nfce/gerar',
+				dataType: 'json',
+				timeout: 90000,
+				data: {
+					vendaId: vendaId,
+					_token: token
+				},
+				success: function (e) {
+					let recibo = e;
+					let retorno = (typeof recibo === 'string') ? recibo.substring(0, 4) : '';
+
+					if (typeof recibo === 'string' && recibo.indexOf('NuvemPendente:') === 0) {
+						sucessos++;
+						registrar(vendaId, true, 'Pendente na Nuvem Fiscal (ID: ' + recibo.replace('NuvemPendente:', '') + ')');
+					} else if (typeof recibo === 'string' && recibo.indexOf('NuvemAprovado:') === 0) {
+						sucessos++;
+						registrar(vendaId, true, 'Autorizada via Nuvem Fiscal');
+					} else if (retorno === 'Erro' || retorno === 'erro') {
+						erros++;
+						let mensagem = recibo.substring(5);
+						try {
+							let m = JSON.parse(mensagem);
+							if (m && m.protNFe && m.protNFe.infProt) {
+								mensagem = '[' + m.protNFe.infProt.cStat + '] ' + m.protNFe.infProt.xMotivo;
+							}
+						} catch (ex) {}
+						registrar(vendaId, false, mensagem);
+					} else if (recibo === 'Apro') {
+						sucessos++;
+						registrar(vendaId, true, 'Já estava aprovada');
+					} else {
+						sucessos++;
+						registrar(vendaId, true, 'Gerada (recibo: ' + recibo + ')');
+					}
+
+					indice++;
+					atualizarBarra();
+					processarProxima();
+				},
+				error: function (err) {
+					erros++;
+					let msg = 'Erro de comunicação';
+					if (err.responseJSON) {
+						msg = err.responseJSON.message ? err.responseJSON.message : JSON.stringify(err.responseJSON);
+					} else if (err.statusText === 'timeout') {
+						msg = 'Tempo esgotado (verifique se a nota foi gerada antes de reenviar)';
+					}
+					registrar(vendaId, false, msg);
+					indice++;
+					atualizarBarra();
+					processarProxima();
+				}
+			});
+		}
+
+		processarProxima();
 	}
 </script>
 

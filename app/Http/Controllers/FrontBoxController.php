@@ -1091,19 +1091,383 @@ class FrontBoxController extends Controller
         }
 
         $text = $this->extrairTextoArquivoInutilizacao($content, $extension, $tmpPath);
+
         $parsed = $this->extrairNumerosInutilizacao($text);
 
-        $jaInutilizados = $this->verificarJaInutilizados($parsed['numbers'], $parsed['series']);
+        // PDF escaneado (so imagem): tenta ler o Anexo I por OCR
+        $avisos = [];
+        $viaOcr = false;
+        if ($extension === 'pdf' && empty($parsed['ranges'])) {
+            $ocr = new \App\Services\NotificacaoInutilizacaoOcr();
+            $textoOcr = $ocr->lerPdf($tmpPath);
+            $avisos = $ocr->avisos;
+            if ($textoOcr !== '') {
+                $viaOcr = true;
+                $parsed = $this->extrairNumerosInutilizacao($textoOcr);
+            }
+        }
+
+        // IE do emissor escolhida na tela (padrao: Config Nota)
+        $ieEmissor = preg_replace('/\D/', '', (string) $request->ie_emissor);
+        $ieEmissor = $ieEmissor !== '' ? $ieEmissor : null;
+
+        $jaInutilizados = $this->verificarJaInutilizados($parsed['numbers'], $parsed['series'], $ieEmissor);
+        $jaSet = array_flip($jaInutilizados);
+
+        // Inutilizacoes ja gravadas, para conferir cada faixa na SUA serie
+        $inutGravadas = collect();
+        if (!empty($parsed['ranges'])) {
+            $inutGravadas = NfceInutilizacao::doEmissorAtual($ieEmissor)->where('numero_inicio', '<=', max(array_column($parsed['ranges'], 'fim')))
+                ->where('numero_final', '>=', min(array_column($parsed['ranges'], 'inicio')))
+                ->get(NfceInutilizacao::temColunaIe()
+                    ? ['serie', 'numero_inicio', 'numero_final', 'ie']
+                    : ['serie', 'numero_inicio', 'numero_final']);
+        }
+
+        $vendasPorNumero = $this->vendasComNumeroNfce($parsed['ranges']);
+
+        $ranges = [];
+        foreach ($parsed['ranges'] as $range) {
+            $qtd = $range['fim'] - $range['inicio'] + 1;
+            $ja = 0;
+            $vendas = [];
+            if ($range['serie'] !== null) {
+                // soma a sobreposicao com as inutilizacoes gravadas da mesma serie
+                $cobertos = [];
+                $iesGravadas = [];
+                foreach ($inutGravadas as $g) {
+                    if ((int) $g->serie !== (int) $range['serie']) {
+                        continue;
+                    }
+                    $ini = max($range['inicio'], (int) $g->numero_inicio);
+                    $fim = min($range['fim'], (int) $g->numero_final);
+                    if ($ini <= $fim) {
+                        $cobertos[] = [$ini, $fim];
+                        $iesGravadas[(string) ($g->ie ?? '') !== '' ? (string) $g->ie : 'sem IE'] = true;
+                    }
+                }
+                $range['ie_gravada'] = implode(', ', array_keys($iesGravadas));
+                usort($cobertos, function ($a, $b) { return $a[0] <=> $b[0]; });
+                $ate = $range['inicio'] - 1;
+                $faltam = [];
+                foreach ($cobertos as $c) {
+                    if ($c[0] > $ate + 1) {
+                        $faltam[] = [$ate + 1, $c[0] - 1];
+                    }
+                    $ini = max($c[0], $ate + 1);
+                    if ($ini <= $c[1]) {
+                        $ja += $c[1] - $ini + 1;
+                        $ate = $c[1];
+                    }
+                }
+                if ($ate < $range['fim']) {
+                    $faltam[] = [$ate + 1, $range['fim']];
+                }
+                // pedacos ainda nao inutilizados (para continuar uma faixa que parou no meio)
+                $range['faltam'] = $faltam;
+            }
+            for ($n = $range['inicio']; $n <= $range['fim']; $n++) {
+                if ($range['serie'] === null && isset($jaSet[$n])) {
+                    $ja++;
+                }
+                foreach ($vendasPorNumero[$n] ?? [] as $v) {
+                    if ($range['serie'] === null || (int) $v['serie'] === (int) $range['serie']) {
+                        $vendas[] = $v;
+                    }
+                }
+            }
+            $range['quantidade'] = $qtd;
+            $range['ja_inutilizados'] = $ja;
+            // Bloqueia so venda COM chave de acesso que nao foi rejeitada (APROVADO ou PENDENTE/contingencia).
+            // Venda sem chave nunca gerou NFC-e (sem XML), entao o numero pode ser inutilizado.
+            $range['vendas_bloqueio'] = array_values(array_filter($vendas, function ($v) {
+                $e = strtoupper((string) $v['estado']);
+                return strpos($e, 'REJEITADO') !== 0 && strpos($e, 'SEM CHAVE') === false;
+            }));
+            $range['vendas_sem_chave'] = count(array_filter($vendas, function ($v) {
+                $e = strtoupper((string) $v['estado']);
+                return strpos($e, 'REJEITADO') !== 0 && strpos($e, 'SEM CHAVE') !== false;
+            }));
+            $range['vendas_rejeitadas'] = count($vendas) - count($range['vendas_bloqueio']) - $range['vendas_sem_chave'];
+            // lista para o detalhe na tela (limitada)
+            // NFC-e com chave primeiro (o foco e o numero da NFC-e), depois as sem chave; cada grupo por numero
+            usort($vendas, function ($a, $b) {
+                $ca = empty($a['chave']) ? 1 : 0;
+                $cb = empty($b['chave']) ? 1 : 0;
+                return [$ca, $a['numero']] <=> [$cb, $b['numero']];
+            });
+            $range['vendas_lista'] = array_slice($vendas, 0, 200);
+            // periodo das NFC-e com chave (ou de todas, se nao houver), com todas as vendas
+            $comChave = array_filter($vendas, function ($v) { return !empty($v['chave']); });
+            $baseP = $comChave ?: $vendas;
+            $datasP = [];
+            foreach ($baseP as $v) {
+                if (!empty($v['data']) && preg_match('#^(\d{2})/(\d{2})/(\d{4}) (\d{2}:\d{2})#', $v['data'], $m)) {
+                    $datasP[$m[3] . $m[2] . $m[1] . $m[4]] = $v['data'];
+                }
+            }
+            ksort($datasP);
+            $range['periodo'] = $datasP ? [
+                'de' => reset($datasP), 'ate' => end($datasP), 'nfce' => (bool) $comChave, 'qtd' => count($datasP),
+            ] : null;
+            $range['vendas_total'] = count($vendas);
+            $porEstado = [];
+            $aprovadas = [];
+            foreach ($vendas as $v) {
+                $porEstado[$v['estado']] = ($porEstado[$v['estado']] ?? 0) + 1;
+                if (strtoupper((string) $v['estado']) === 'APROVADO') {
+                    $aprovadas[] = (int) $v['numero'];
+                }
+            }
+            ksort($porEstado);
+            $range['vendas_por_estado'] = $porEstado;
+            // numeros com NFC-e APROVADA (com chave): ja usados, a SEFAZ nao deixa inutilizar
+            $range['numeros_aprovados'] = array_values(array_unique($aprovadas));
+            $ranges[] = $range;
+        }
 
         return response()->json([
             'ok' => true,
+            'emissor' => array_merge(NfceInutilizacao::emissorAtual(), $ieEmissor ? ['ie' => $ieEmissor] : []),
+            // numeracao atual do PDV: a faixa que contem o proximo numero bloquearia as proximas vendas
+            'pdv' => (function () {
+                $c = ConfigNota::first();
+                return $c ? [
+                    'serie'   => (int) $c->numero_serie_nfce,
+                    'ultimo'  => (int) $c->ultimo_numero_nfce,
+                    'proximo' => (int) $c->ultimo_numero_nfce + 1,
+                ] : null;
+            })(),
+            'via_ocr' => $viaOcr,
+            'avisos' => $avisos,
+            'ranges' => $ranges,
             'numbers' => $parsed['numbers'],
             'series' => $parsed['series'],
             'already_inutilized' => $jaInutilizados,
-            'count' => count($parsed['numbers']),
+            'count' => array_sum(array_column($ranges, 'quantidade')),
             'message' => count($parsed['numbers']) > 0
-                ? count($parsed['numbers']) . ' número(s) encontrado(s).'
-                : 'Nenhum número encontrado no arquivo. Se for PDF escaneado, copie e cole os números no campo de texto.',
+                ? count($ranges) . ' faixa(s), ' . array_sum(array_column($ranges, 'quantidade')) . ' número(s) encontrado(s).'
+                : 'Nenhum número encontrado no arquivo.' . ($avisos ? ' ' . implode(' ', $avisos) : ''),
+        ]);
+    }
+
+    /**
+     * Emissor atual (Config Nota) e quantas inutilizacoes ainda estao sem IE.
+     */
+    public function inutilizacoesSemIe()
+    {
+        $emissor = NfceInutilizacao::emissorAtual();
+        if (!NfceInutilizacao::temColunaIe()) {
+            return response()->json([
+                'ok' => true, 'tem_coluna' => false, 'emissor' => $emissor, 'sem_ie' => 0, 'por_serie' => [],
+                'message' => 'Rode "php artisan migrate" para criar as colunas IE/CNPJ na tabela nfce_inutilizacoes.',
+            ]);
+        }
+
+        $base = NfceInutilizacao::where(function ($q) { $q->whereNull('ie')->orWhere('ie', ''); });
+        $porSerie = (clone $base)->selectRaw('serie, count(*) as faixas, sum(numero_final - numero_inicio + 1) as numeros, min(created_at) as de, max(created_at) as ate')
+            ->groupBy('serie')->orderBy('serie')->get();
+
+        $porIe = NfceInutilizacao::whereNotNull('ie')->where('ie', '<>', '')
+            ->selectRaw('ie, count(*) as faixas, sum(numero_final - numero_inicio + 1) as numeros')
+            ->groupBy('ie')->get();
+
+        return response()->json([
+            'ok'         => true,
+            'tem_coluna' => true,
+            'emissor'    => $emissor,
+            'sem_ie'     => (clone $base)->count(),
+            'por_serie'  => $porSerie,
+            'por_ie'     => $porIe,
+        ]);
+    }
+
+    /**
+     * Baixa um ZIP com o XML (procInutNFe) das inutilizacoes de NFC-e.
+     * Filtros opcionais: ie, serie, data_ini, data_fim (data do envio, Y-m-d).
+     * Inutilizacoes antigas sem XML salvo sao montadas a partir do protocolo e gravadas.
+     */
+    public function xmlInutilizacoes(Request $request)
+    {
+        @set_time_limit(600);
+        $config = ConfigNota::first();
+        if ($config == null) {
+            return response('Configuração fiscal não encontrada.', 400);
+        }
+
+        $q = NfceInutilizacao::where('status', 'inutilizado')
+            ->whereNotNull('protocolo')->where('protocolo', '<>', '');
+        $ie = preg_replace('/\D/', '', (string) $request->ie);
+        if ($ie !== '' && NfceInutilizacao::temColunaIe()) {
+            $q->doEmissorAtual($ie);
+        }
+        if ($request->filled('serie')) {
+            $q->where('serie', (int) $request->serie);
+        }
+        if ($request->filled('data_ini')) {
+            $q->where('created_at', '>=', $request->data_ini . ' 00:00:00');
+        }
+        if ($request->filled('data_fim')) {
+            $q->where('created_at', '<=', $request->data_fim . ' 23:59:59');
+        }
+        // Faixas marcadas na tela: [{serie, inicio, fim}] -> so as inutilizacoes que caem nelas
+        $faixas = [];
+        if ($request->filled('faixas')) {
+            $json = json_decode((string) $request->faixas, true);
+            foreach ((array) $json as $f) {
+                $ini = (int) ($f['inicio'] ?? 0);
+                $fim = (int) ($f['fim'] ?? 0);
+                if ($ini > 0 && $fim >= $ini) {
+                    $faixas[(int) ($f['serie'] ?? 0)][] = [$ini, $fim];
+                }
+            }
+            if (!$faixas) {
+                return response('Nenhuma faixa válida selecionada.', 400);
+            }
+            $q->whereIn('serie', array_keys($faixas));
+        }
+
+        $lista = $q->orderBy('serie')->orderBy('numero_inicio')->get();
+        if ($faixas) {
+            $lista = $lista->filter(function ($inut) use ($faixas) {
+                foreach ($faixas[(int) $inut->serie] ?? [] as $f) {
+                    if ($inut->numero_inicio <= $f[1] && $inut->numero_final >= $f[0]) {
+                        return true;
+                    }
+                }
+                return false;
+            })->values();
+        }
+        if ($lista->isEmpty()) {
+            return response('Nenhuma inutilização com protocolo encontrada para o filtro.', 404);
+        }
+
+        $cnpjConfig = preg_replace('/\D/', '', (string) $config->cnpj);
+        $service = null;
+        $erros = [];
+        $reconstruidos = 0;
+
+        $zipPath = tempnam(sys_get_temp_dir(), 'inut');
+        $zip = new \ZipArchive();
+        if ($zip->open($zipPath, \ZipArchive::OVERWRITE) !== true) {
+            return response('Não foi possível criar o arquivo ZIP.', 500);
+        }
+
+        foreach ($lista as $inut) {
+            $xml = $inut->xml;
+            if (empty($xml)) {
+                try {
+                    if ($service === null) {
+                        $service = new \App\Services\NFCeService([
+                            "atualizacao" => date('Y-m-d h:i:s'),
+                            "tpAmb" => (int) $config->ambiente,
+                            "razaosocial" => $config->razao_social,
+                            "siglaUF" => $config->UF,
+                            "cnpj" => $cnpjConfig,
+                            "schemes" => "PL_009_V4",
+                            "versao" => "4.00",
+                            "tokenIBPT" => "AAAAAAA",
+                            "CSC" => $config->csc,
+                            "CSCid" => $config->csc_id
+                        ]);
+                    }
+                    $xml = $service->montarXmlInutilizacao($inut, (int) $config->ambiente, (string) $config->UF);
+                    $inut->xml = $xml;
+                    $inut->xml_reconstruido = true;
+                    $inut->save();
+                    $reconstruidos++;
+                } catch (\Exception $e) {
+                    $erros[] = "Série {$inut->serie} {$inut->numero_inicio}-{$inut->numero_final}: " . $e->getMessage();
+                    continue;
+                }
+            }
+
+            $nome = preg_match('/Id="ID(\d{41})"/', $xml, $m)
+                ? $m[1]
+                : ('serie' . $inut->serie . '_' . $inut->numero_inicio . '_' . $inut->numero_final);
+            $zip->addFromString($nome . '-procInutNFe.xml', $xml);
+        }
+
+        // Resumo para o contador
+        $linhas = ["serie;numero_inicial;numero_final;quantidade;protocolo;data_envio;ie;cnpj;xml"];
+        foreach ($lista as $inut) {
+            $linhas[] = implode(';', [
+                $inut->serie, $inut->numero_inicio, $inut->numero_final,
+                $inut->numero_final - $inut->numero_inicio + 1,
+                $inut->protocolo, (string) $inut->created_at, $inut->ie, $inut->cnpj,
+                empty($inut->xml) ? 'erro' : ($inut->xml_reconstruido ? 'reconstruido pelo protocolo' : 'retorno original SEFAZ'),
+            ]);
+        }
+        $zip->addFromString('resumo_inutilizacoes.csv', "\xEF\xBB\xBF" . implode("\r\n", $linhas));
+        if ($erros) {
+            $zip->addFromString('erros.txt', implode("\r\n", $erros));
+        }
+        $zip->close();
+
+        Log::info('[Inutilizacao] ZIP de XML gerado', [
+            'faixas' => $lista->count(), 'reconstruidos' => $reconstruidos, 'erros' => count($erros),
+        ]);
+
+        $nomeZip = 'inutilizacoes_nfce' . ($faixas ? '_selecionadas' : '') . ($ie !== '' ? '_ie' . $ie : '')
+            . ($request->filled('serie') ? '_serie' . (int) $request->serie : '') . '_' . date('Ymd_His') . '.zip';
+        return response()->download($zipPath, $nomeZip, ['Content-Type' => 'application/zip'])->deleteFileAfterSend(true);
+    }
+
+    /**
+     * Rotina: preenche IE/CNPJ nas inutilizacoes que ficaram sem (gravadas antes da coluna existir).
+     * Por padrao usa o emissor da Config Nota; aceita outra IE e filtro por serie.
+     */
+    public function preencherIeInutilizacoes(Request $request)
+    {
+        if (!NfceInutilizacao::temColunaIe()) {
+            return response()->json(['ok' => false, 'message' => 'Rode "php artisan migrate" antes (colunas IE/CNPJ).'], 400);
+        }
+
+        $emissor = NfceInutilizacao::emissorAtual();
+        $ie = preg_replace('/\D/', '', (string) ($request->ie ?: $emissor['ie']));
+        $cnpj = preg_replace('/\D/', '', (string) $request->cnpj);
+        if ($cnpj === '' && $ie === $emissor['ie']) {
+            $cnpj = $emissor['cnpj'];
+        }
+        if (strlen($ie) < 6) {
+            return response()->json(['ok' => false, 'message' => 'Informe uma Inscrição Estadual válida.'], 400);
+        }
+
+        $q = NfceInutilizacao::where(function ($w) { $w->whereNull('ie')->orWhere('ie', ''); });
+        if ($request->filled('serie')) {
+            $q->where('serie', (int) $request->serie);
+        }
+        // opcional: so as inutilizacoes que cruzam estas faixas (lista "inicio-fim" ou inicio/fim)
+        $faixas = [];
+        if ($request->filled('inicio') && $request->filled('fim')) {
+            $faixas[] = [(int) $request->inicio, (int) $request->fim];
+        }
+        foreach ((array) $request->input('faixas', []) as $f) {
+            if (preg_match('/^(\d+)-(\d+)$/', (string) $f, $m)) {
+                $faixas[] = [(int) $m[1], (int) $m[2]];
+            }
+        }
+        if ($faixas) {
+            $q->where(function ($w) use ($faixas) {
+                foreach ($faixas as [$a, $b]) {
+                    $w->orWhere(function ($x) use ($a, $b) {
+                        $x->where('numero_inicio', '<=', $b)->where('numero_final', '>=', $a);
+                    });
+                }
+            });
+        }
+
+        $dados = ['ie' => $ie];
+        if ($cnpj !== '') {
+            $dados['cnpj'] = $cnpj;
+        }
+        $total = $q->update($dados);
+
+        return response()->json([
+            'ok'      => true,
+            'total'   => $total,
+            'message' => $total . ' inutilização(ões) atualizada(s) com a IE ' . $ie
+                . ($request->filled('serie') ? ' (série ' . (int) $request->serie . ')' : '') . '.',
         ]);
     }
 
@@ -1129,14 +1493,17 @@ class FrontBoxController extends Controller
             if ($inicio < 1 || $fim < $inicio) {
                 continue;
             }
-            NfceInutilizacao::create([
+            NfceInutilizacao::create(array_merge([
                 'serie'         => $serie,
                 'numero_inicio' => $inicio,
                 'numero_final'  => $fim,
                 'ano'           => $ano,
                 'justificativa' => $justificativa,
                 'status'        => 'inutilizado',
-            ]);
+            ], NfceInutilizacao::dadosEmissor(
+                $request->filled('ie_emissor') ? (string) $request->ie_emissor : null,
+                $request->filled('cnpj_emissor') ? (string) $request->cnpj_emissor : null
+            )));
             $gravados++;
         }
 
@@ -1146,7 +1513,59 @@ class FrontBoxController extends Controller
         ]);
     }
 
-    private function verificarJaInutilizados(array $numbers, array $series): array
+    /**
+     * Vendas (PDV e venda normal) que ja usam algum numero de NFC-e das faixas.
+     * Retorna [numero => [[tabela, id, estado, serie], ...]].
+     */
+    /**
+     * NFC-e do sistema por numero: so vendas COM chave de NFC-e (modelo 65).
+     * Serie e numero vem da propria chave; a faixa compara serie + numero.
+     * Venda sem chave nao gerou NFC-e, entao nao entra.
+     */
+    private function vendasComNumeroNfce(array $ranges): array
+    {
+        if (empty($ranges)) {
+            return [];
+        }
+
+        $min = min(array_column($ranges, 'inicio'));
+        $max = max(array_column($ranges, 'fim'));
+
+        $out = [];
+        foreach (['venda_caixas', 'vendas'] as $tabela) {
+            try {
+                $rows = DB::table($tabela)
+                    ->whereRaw('LENGTH(chave) = 44')
+                    ->whereRaw("SUBSTRING(chave, 21, 2) = '65'")
+                    ->whereRaw('CAST(SUBSTRING(chave, 26, 9) AS UNSIGNED) BETWEEN ? AND ?', [$min, $max])
+                    ->get(['id', 'estado', 'chave', 'created_at', 'valor_total']);
+            } catch (\Exception $e) {
+                continue;
+            }
+
+            foreach ($rows as $row) {
+                $chave = (string) $row->chave;
+                $numero = (int) substr($chave, 25, 9);
+                $out[$numero][] = [
+                    'tabela' => $tabela,
+                    'id'     => $row->id,
+                    'serie'  => (int) substr($chave, 22, 3),
+                    'numero' => $numero,
+                    'estado' => (string) $row->estado,
+                    'data'   => $row->created_at ? date('d/m/Y H:i', strtotime((string) $row->created_at)) : null,
+                    'chave'  => $chave,
+                    'valor'  => (float) $row->valor_total,
+                    // NFC-e de PDV ainda nao autorizada: pode ser enviada de novo com a mesma chave
+                    'pode_reenviar' => $tabela === 'venda_caixas'
+                        && !in_array(strtoupper((string) $row->estado), ['APROVADO', 'REJEITADO', 'CANCELADO'], true),
+                ];
+            }
+        }
+
+        return $out;
+    }
+
+    private function verificarJaInutilizados(array $numbers, array $series, ?string $ieEmissor = null): array
     {
         if (empty($numbers)) {
             return [];
@@ -1155,7 +1574,7 @@ class FrontBoxController extends Controller
         $min = min($numbers);
         $max = max($numbers);
 
-        $query = NfceInutilizacao::where('numero_inicio', '<=', $max)
+        $query = NfceInutilizacao::doEmissorAtual($ieEmissor)->where('numero_inicio', '<=', $max)
             ->where('numero_final', '>=', $min);
 
         if (!empty($series)) {
@@ -1257,8 +1676,48 @@ class FrontBoxController extends Controller
     {
         $numbers = [];
         $series = [];
+        $ranges = [];
 
         foreach (preg_split('/\r\n|\r|\n/', $text) as $line) {
+            // Anexo I da notificacao SEFAZ-MT: SERIE INICIAL FINAL QUANT_PULO
+            // (aceita ; , tab ou espaco). Valida pela quantidade para nao confundir colunas.
+            if (preg_match('/^\s*(\d{1,4})[\s;,|]+(\d{1,9})[\s;,|]+(\d{1,9})[\s;,|]+(\d{1,9})[\s;,|]*$/', $line, $match)) {
+                $serie = (int) $match[1];
+                $start = (int) $match[2];
+                $end   = (int) $match[3];
+                $qtd   = (int) $match[4];
+
+                if ($start > 0 && $end >= $start && ($end - $start + 1) === $qtd && $qtd <= 100000) {
+                    for ($number = $start; $number <= $end; $number++) {
+                        $numbers[$number] = $number;
+                    }
+                    $series[$serie] = $serie;
+                    $ranges[$serie . '-' . $start . '-' . $end] = [
+                        'inicio' => $start,
+                        'fim'    => $end,
+                        'serie'  => $serie,
+                    ];
+                    continue;
+                }
+            }
+
+            // Faixa digitada: "150 a 158", "150-158", "150 ate 158"
+            if (preg_match('/^\s*(\d{1,9})(?:\s*(?:a|ao|ate|até|-)\s*(\d{1,9}))?\s*$/iu', $line, $match)) {
+                $start = (int) $match[1];
+                $end   = isset($match[2]) && $match[2] !== '' ? (int) $match[2] : $start;
+                if ($start > 0 && $end >= $start && ($end - $start) < 100000) {
+                    for ($number = $start; $number <= $end; $number++) {
+                        $numbers[$number] = $number;
+                    }
+                    $ranges['x-' . $start . '-' . $end] = [
+                        'inicio' => $start,
+                        'fim'    => $end,
+                        'serie'  => null,
+                    ];
+                    continue;
+                }
+            }
+
             if (preg_match('/^\s*(\d{1,9})\s+(\d{1,9})\s+(\d{1,4})\s+nfc/i', $line, $match)) {
                 $start = (int) $match[1];
                 $end = (int) $match[2];
@@ -1269,6 +1728,11 @@ class FrontBoxController extends Controller
                         $numbers[$number] = $number;
                     }
                     $series[$serie] = $serie;
+                    $ranges[$serie . '-' . $start . '-' . $end] = [
+                        'inicio' => $start,
+                        'fim'    => $end,
+                        'serie'  => $serie,
+                    ];
                 }
             }
         }
@@ -1277,9 +1741,15 @@ class FrontBoxController extends Controller
             sort($numbers, SORT_NUMERIC);
             sort($series, SORT_NUMERIC);
 
+            $ranges = array_values($ranges);
+            usort($ranges, function ($a, $b) {
+                return [$a['serie'], $a['inicio']] <=> [$b['serie'], $b['inicio']];
+            });
+
             return [
                 'numbers' => array_values($numbers),
                 'series' => array_values($series),
+                'ranges' => $ranges,
             ];
         }
 
@@ -1287,6 +1757,7 @@ class FrontBoxController extends Controller
             return [
                 'numbers' => [],
                 'series' => [],
+                'ranges' => [],
             ];
         }
 
@@ -1302,10 +1773,22 @@ class FrontBoxController extends Controller
         }
 
         sort($numbers, SORT_NUMERIC);
+        $numbers = array_values($numbers);
+
+        // Sem o layout da notificacao: agrupa numeros consecutivos em faixas
+        foreach ($numbers as $number) {
+            $last = count($ranges) - 1;
+            if ($last >= 0 && $ranges[$last]['fim'] === $number - 1) {
+                $ranges[$last]['fim'] = $number;
+                continue;
+            }
+            $ranges[] = ['inicio' => $number, 'fim' => $number, 'serie' => null];
+        }
 
         return [
-            'numbers' => array_values($numbers),
+            'numbers' => $numbers,
             'series' => [],
+            'ranges' => $ranges,
         ];
     }
 }
