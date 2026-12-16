@@ -55,9 +55,10 @@
 											<label class="col-form-label">Arquivo</label>
 											<div class="">
 												<span style="width: 100%" class="btn btn-primary btn-file">
-													Procurar arquivo<input accept=".bin, .pfx" name="file" type="file">
+													Procurar arquivo<input accept=".bin, .pfx" name="file" type="file" onchange="document.getElementById('nome-certificado').textContent = this.files.length ? 'Selecionado: ' + this.files[0].name : ''">
 
 												</span>
+												<small id="nome-certificado" class="text-success d-block mt-1"></small>
 											</div>
 										</div>
 
