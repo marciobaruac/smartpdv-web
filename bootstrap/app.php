@@ -1,5 +1,11 @@
 <?php
 
+// PHP 8.1+ envia a chave 'full_path' nos uploads; Symfony antigo nao reconhece o
+// arquivo e o envio quebra com "createFromBase() ... string given".
+foreach (array_keys($_FILES) as $campo) {
+    unset($_FILES[$campo]['full_path']);
+}
+
 /*
 |--------------------------------------------------------------------------
 | Create The Application
