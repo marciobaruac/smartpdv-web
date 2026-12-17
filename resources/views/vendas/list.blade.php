@@ -793,6 +793,7 @@
 	$cfgInutNfce = \App\Models\ConfigNota::first();
 	$serieInutNfce = $cfgInutNfce ? $cfgInutNfce->numero_serie_nfce : '';
 @endphp
+<style>#lista_inutnfce tr.inut-apagada > td:not(:last-child) { opacity: .55; }</style>
 <div class="modal fade" id="modalnfce" data-backdrop="static" tabindex="-1" role="dialog" aria-labelledby="staticBackdrop" aria-hidden="true">
 	<div class="modal-dialog modal-xl" role="document" style="max-width: 96vw; margin: 1.5vh auto;">
 		<div class="modal-content">
@@ -1388,6 +1389,48 @@
 			' (retorno 241' + (data ? ' em ' + vInutEsc(data) : '') + ').</small>';
 	}
 
+	// Ultima coluna: inutilizar (quando falta) e/ou baixar o XML da faixa
+	function vInutAcaoHtml(f) {
+		var h = '';
+		if (!vInutExportavel(f)) {
+			h += '<button type="button" class="btn btn-sm btn-light-success spinner-white spinner-right inut-btn' + (f.enviando ? ' spinner' : '') + '" ' +
+				((f.btnDisabled || f.enviando) ? 'disabled ' : '') + 'onclick="vInutConfirmar(' + f.idx + ')">' + f.btnTexto + '</button>';
+		}
+		if (f.qtd_xml > 0) {
+			h += '<button type="button" class="btn btn-sm btn-light-primary' + (h ? ' mt-1' : '') + '" onclick="vInutXmlLinha(' + f.idx + ', this)" title="Baixar o XML da inutilização desta faixa">' +
+				'<i class="la la-download"></i> XML' + (f.qtd_xml > 1 ? ' (' + f.qtd_xml + ')' : '') + '</button>';
+		} else if (vInutExportavel(f)) {
+			h += '<button type="button" class="btn btn-sm btn-light" onclick="vInutSemXml(' + f.idx + ')" title="Ver por que esta faixa não tem XML">Sem XML</button>';
+		}
+		return h;
+	}
+
+	function vInutXmlLinha(idx, btn) {
+		var f = vInutFaixas[idx];
+		if (!f) return;
+		var fd = new FormData();
+		fd.append('_token', $('#_token').val());
+		fd.append('ie', vInutIeTela());
+		fd.append('avulso', '1');
+		fd.append('faixas', JSON.stringify([{ serie: f.serie, inicio: f.inicio, fim: f.fim }]));
+		$(btn).prop('disabled', true);
+		vInutBaixarZip('frenteCaixa/xmlInutilizacoes', fd, 'inutilizacao.xml')
+			.catch(function (e) { swal("Erro", String(e.message || e).substring(0, 400), "error"); })
+			.then(function () { $(btn).prop('disabled', false); });
+	}
+
+	function vInutSemXml(idx) {
+		var f = vInutFaixas[idx];
+		if (!f) return;
+		var ps = f.protocolos || [];
+		swal("Sem XML no sistema",
+			"Série " + f.serie + ", número " + (f.inicio === f.fim ? f.inicio : f.inicio + " a " + f.fim) + ".\n" +
+			(ps.length
+				? "Já estava inutilizada na SEFAZ antes do envio por este sistema. A SEFAZ informou só o protocolo: " + ps.join(", ") + ".\n\nO XML original está com quem fez a inutilização na época (sistema antigo ou contador)."
+				: "A inutilização foi gravada sem protocolo e sem XML."),
+			"info");
+	}
+
 	function vInutProtocoloHtml(f) {
 		var ps = f.protocolos || [];
 		if (!ps.length) return '<span class="text-muted">-</span>';
@@ -1572,7 +1615,7 @@
 		var html = lista.map(function (f) {
 			var faixaTxt = f.inicio === f.fim ? f.inicio : (f.inicio + ' a ' + f.fim);
 			var podeSel = vInutSelecionavel(f) || vInutExportavel(f);
-			return '<tr id="inut_row_' + f.idx + '" class="' + (f.rowClass || '') + '"' + (f.rowClass === 'inut-apagada' ? ' style="opacity:.55"' : '') + '>' +
+			return '<tr id="inut_row_' + f.idx + '" class="' + (f.rowClass || '') + '"' + '>' +
 				'<td><input type="checkbox" class="inut-chk" data-idx="' + f.idx + '"' + (podeSel ? '' : ' disabled') + ((podeSel && f.sel) ? ' checked' : '') + ' onchange="vInutMarcar1(' + f.idx + ', this.checked)"></td>' +
 				'<td>' + (f.idx + 1) + '</td>' +
 				'<td>' + vInutEsc(f.serie) + '</td>' +
@@ -1582,8 +1625,7 @@
 				'<td>' + vInutVendasHtml(f) + '</td>' +
 				'<td class="inut-prot">' + vInutProtocoloHtml(f) + '</td>' +
 				'<td class="inut-status">' + f.statusHtml + '</td>' +
-				'<td><button type="button" class="btn btn-sm btn-light-success spinner-white spinner-right inut-btn' + (f.enviando ? ' spinner' : '') + '" ' +
-					((f.btnDisabled || f.enviando) ? 'disabled ' : '') + 'onclick="vInutConfirmar(' + f.idx + ')">' + f.btnTexto + '</button></td>' +
+				'<td class="inut-acao">' + vInutAcaoHtml(f) + '</td>' +
 			'</tr>';
 		}).join('');
 		$('#lista_inutnfce').html(html || '<tr><td colspan="10" class="text-center text-muted">Nenhuma faixa neste filtro.</td></tr>');
@@ -1742,6 +1784,7 @@
 				ultimoProt = e.ja_inutilizada
 					? 'Já estava inutilizada na SEFAZ (retorno ' + cStat + ')'
 					: vInutRespostaMsg(e);
+				if (!e.ja_inutilizada) f.qtd_xml = (f.qtd_xml || 0) + 1;
 				var nProt = e.infInut.nProt ? String(e.infInut.nProt) : '';
 				f.protocolos = f.protocolos || [];
 				if (nProt && f.protocolos.indexOf(nProt) === -1) f.protocolos.push(nProt);
@@ -1789,7 +1832,7 @@
 			row.find('.inut-status').html(f.statusHtml);
 			row.find('.inut-prot').html(vInutProtocoloHtml(f));
 			row.children('td').eq(3).html(vInutIeHtml(f));
-			row.find('.inut-btn').removeClass('spinner').prop('disabled', f.btnDisabled).text(f.btnTexto);
+			row.find('.inut-acao').html(vInutAcaoHtml(f));
 			if (ok) f.sel = false;
 			if (f.status === 'usada') f.sel = false;
 			row.find('.inut-chk').prop('disabled', ok || f.status === 'usada').prop('checked', !ok && !!f.sel);
@@ -2024,7 +2067,7 @@
 		return fetch(path + url, { method: 'POST', body: fd, credentials: 'same-origin' })
 			.then(function (r) {
 				if (!r.ok) return r.text().then(function (t) { throw new Error(t || ('Erro ' + r.status)); });
-				if ((r.headers.get('Content-Type') || '').indexOf('zip') === -1) throw new Error('O servidor não devolveu o arquivo. Entre no sistema de novo e tente outra vez.');
+				if ((r.headers.get('Content-Type') || '').search(/zip|application\/xml/) === -1) throw new Error('O servidor não devolveu o arquivo. Entre no sistema de novo e tente outra vez.');
 				var m = (r.headers.get('Content-Disposition') || '').match(/filename="?([^";]+)"?/);
 				return r.blob().then(function (b) { return { blob: b, nome: m ? m[1] : nomePadrao }; });
 			})

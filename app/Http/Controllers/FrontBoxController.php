@@ -1122,8 +1122,8 @@ class FrontBoxController extends Controller
                 ->where('numero_final', '>=', min(array_column($parsed['ranges'], 'inicio')))
                 ->toBase()
                 ->get(NfceInutilizacao::temColunaIe()
-                    ? ['serie', 'numero_inicio', 'numero_final', 'protocolo', 'ie']
-                    : ['serie', 'numero_inicio', 'numero_final', 'protocolo']);
+                    ? ['serie', 'numero_inicio', 'numero_final', 'protocolo', 'status', 'ie']
+                    : ['serie', 'numero_inicio', 'numero_final', 'protocolo', 'status']);
         }
 
         $vendasPorNumero = $this->vendasComNumeroNfce($parsed['ranges']);
@@ -1139,6 +1139,7 @@ class FrontBoxController extends Controller
                 $cobertos = [];
                 $iesGravadas = [];
                 $protocolos = [];
+                $qtdXml = 0;
                 foreach ($inutGravadas as $g) {
                     if ((int) $g->serie !== (int) $range['serie']) {
                         continue;
@@ -1150,11 +1151,14 @@ class FrontBoxController extends Controller
                         $iesGravadas[(string) ($g->ie ?? '') !== '' ? (string) $g->ie : 'sem IE'] = true;
                         if (!empty($g->protocolo)) {
                             $protocolos[] = (string) $g->protocolo;
+                            // a que ja estava inutilizada na SEFAZ (563/256) nao tem XML aqui
+                            $qtdXml += $g->status === NfceInutilizacao::STATUS_JA_SEFAZ ? 0 : 1;
                         }
                     }
                 }
                 $range['ie_gravada'] = implode(', ', array_keys($iesGravadas));
                 $range['protocolos'] = array_values(array_unique($protocolos));
+                $range['qtd_xml'] = $qtdXml;
                 usort($cobertos, function ($a, $b) { return $a[0] <=> $b[0]; });
                 $ate = $range['inicio'] - 1;
                 $faltam = [];
@@ -1358,6 +1362,7 @@ class FrontBoxController extends Controller
         $service = null;
         $erros = [];
         $reconstruidos = 0;
+        $xmls = []; // nome => conteudo
 
         $zipPath = tempnam(sys_get_temp_dir(), 'inut');
         $zip = new \ZipArchive();
@@ -1402,6 +1407,20 @@ class FrontBoxController extends Controller
                 ? $m[1]
                 : ('serie' . $inut->serie . '_' . $inut->numero_inicio . '_' . $inut->numero_final);
             $zip->addFromString($nome . '-procInutNFe.xml', $xml);
+            $xmls[$nome . '-procInutNFe.xml'] = $xml;
+        }
+
+        // Botao XML de uma linha: um arquivo so sai direto em .xml; faixa enviada em partes sai em ZIP
+        if ($request->filled('avulso') && count($xmls) <= 1) {
+            $zip->close();
+            @unlink($zipPath);
+            if (!$xmls) {
+                return response($erros ? implode("\n", $erros) : 'Esta faixa não tem XML no sistema.', 404);
+            }
+            return response(reset($xmls), 200, [
+                'Content-Type'        => 'application/xml; charset=UTF-8',
+                'Content-Disposition' => 'attachment; filename="' . key($xmls) . '"',
+            ]);
         }
 
         // Resumo para o contador
