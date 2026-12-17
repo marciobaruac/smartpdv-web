@@ -92,7 +92,8 @@ class NfceConsultaNumero
     }
 
     /**
-     * Grava a chave na venda que ficou sem ela. So quando a nota esta autorizada, ha uma unica
+     * Grava a chave na venda que ficou sem ela e marca como APROVADO (a venda pode ter ficado como
+     * REJEITADO quando a resposta da SEFAZ se perdeu). So quando a nota esta autorizada, ha uma unica
      * venda candidata e o horario da venda bate com o da autorizacao.
      */
     public function gravarChave(array $res): array
@@ -110,16 +111,23 @@ class NfceConsultaNumero
         if ($dif > 7200) {
             return $nao('O horário da venda #' . $res['venda']['id'] . ' não bate com o da autorização na SEFAZ. Confira a nota antes.');
         }
+        if (strtoupper((string) $res['venda']['estado']) === 'CANCELADO') {
+            return $nao('A venda #' . $res['venda']['id'] . ' está CANCELADA no sistema, mas a nota está autorizada na SEFAZ. Confira antes.');
+        }
         if (DB::table('venda_caixas')->where('chave', $res['chave'])->exists()) {
             return $nao('Esta chave já está em outra venda.');
         }
         $n = DB::table('venda_caixas')->where('id', $res['venda']['id'])
             ->where(function ($q) { $q->whereNull('chave')->orWhere('chave', ''); })
-            ->update(['chave' => $res['chave']]);
+            ->update(['chave' => $res['chave'], 'estado' => 'APROVADO']);
         if ($n !== 1) {
             return $nao('A venda já tinha chave; nada foi alterado.');
         }
-        Log::info('[NFC-e] chave recuperada pela consulta por numero', ['venda_id' => $res['venda']['id'], 'chave' => $res['chave']]);
+        Log::info('[NFC-e] chave recuperada pela consulta por numero', [
+            'venda_id' => $res['venda']['id'], 'chave' => $res['chave'], 'estado_anterior' => $res['venda']['estado'],
+        ]);
+        $res['estado_anterior'] = $res['venda']['estado'];
+        $res['venda']['estado'] = 'APROVADO';
         return array_merge($res, ['gravada' => true, 'message' => 'Chave gravada na venda #' . $res['venda']['id'] . '.']);
     }
 
