@@ -1076,6 +1076,7 @@ Route::group(['prefix' => 'frenteCaixa'],function(){
 	Route::post('/xmlInutilizacoes', 'FrontBoxController@xmlInutilizacoes');
 	Route::post('/consultarNumeroNfce', 'FrontBoxController@consultarNumeroNfce');
 	Route::post('/xmlNumerosNfce', 'FrontBoxController@xmlNumerosNfce');
+	Route::post('/exportarXmlGeral', 'FrontBoxController@exportarXmlGeral');
 	Route::post('/exportarInutilizacoes', 'InutilizacaoTransferController@exportar');
 	Route::post('/importarInutilizacoes', 'InutilizacaoTransferController@importar');
 

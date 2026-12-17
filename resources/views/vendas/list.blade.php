@@ -961,6 +961,9 @@
 						</div>
 					</div>
 					<div class="mb-2">
+						<button type="button" id="btn-xml-geral" class="btn btn-success btn-sm" onclick="vInutXmlGeral()" style="display:none" title="Um ZIP só, com o XML das inutilizações e das notas de venda (autorizadas e canceladas). Vale para as linhas marcadas, ou todas as que aparecem na lista se nenhuma estiver marcada">
+							<i class="la la-file-archive"></i> <span id="txt_xml_geral">Exportar XML de tudo</span> (<span id="qtd_xml_geral">0</span>)
+						</button>
 						<button type="button" id="btn-consultar-usadas" class="btn btn-warning btn-sm" onclick="vInutConsultarUsadas()" style="display:none" title="Consulta na SEFAZ as linhas já usadas que estão marcadas (ou todas, se nenhuma estiver marcada)">
 							<i class="la la-search"></i> <span id="txt_consultar_usadas">Consultar NFC-e em lote</span> (<span id="qtd_consultar_usadas">0</span>)
 						</button>
@@ -1807,7 +1810,41 @@
 		return f.status === 'usada' && !(f.consulta && f.consulta.chave);
 	}
 
+	// Linha que tem algo para o ZIP geral: inutilizacao, numero ja usado ou NFC-e autorizada/cancelada
+	function vInutTemGeral(f) {
+		var pe = f.vendas_por_estado || {};
+		return vInutTemXml(f) || f.status === 'usada' || Object.keys(pe).some(function (e) { return /^(APROVADO|CANCELADO)$/i.test(e); });
+	}
+
+	// marcadas na lista ou, se nenhuma, todas as que aparecem com o filtro atual
+	function vInutFaixasGeral() {
+		var marcadas = vInutFaixas.filter(function (f) { return f.sel && vInutTemGeral(f); });
+		return marcadas.length ? marcadas : vInutVisiveis.filter(vInutTemGeral);
+	}
+
+	function vInutXmlGeral() {
+		var faixas = vInutFaixasGeral().map(function (f) { return { serie: f.serie, inicio: f.inicio, fim: f.fim }; });
+		if (!faixas.length) return;
+		var fd = new FormData();
+		fd.append('_token', $('#_token').val());
+		fd.append('cnpj_emissor', vInutCnpjTela());
+		fd.append('ie_emissor', vInutIeTela());
+		fd.append('faixas', JSON.stringify(faixas));
+		$('#btn-xml-geral').prop('disabled', true);
+		swal("Gerando XML", "Juntando inutilizações e notas de " + faixas.length + " linha(s). Aguarde o arquivo baixar.", "info");
+		vInutBaixarZip('frenteCaixa/exportarXmlGeral', fd, 'xml_geral.zip')
+			.then(function (nome) {
+				swal("Pronto", "ZIP baixado: " + nome + ".\n\nPastas: inutilizacoes, notas, notas_canceladas e consulta_sefaz (só as que tiverem arquivo). Confira no resumo_notas.csv se alguma nota ficou sem XML.", "success");
+			})
+			.catch(function (e) { swal("Erro", String(e.message || e).substring(0, 400), "error"); })
+			.then(function () { $('#btn-xml-geral').prop('disabled', false); });
+	}
+
 	function vInutAtualizarSel() {
+		var geral = vInutFaixasGeral().length, geralSel = vInutFaixas.some(function (f) { return f.sel && vInutTemGeral(f); });
+		$('#qtd_xml_geral').text(geral);
+		$('#txt_xml_geral').text(geralSel ? 'Exportar XML das marcadas: inutilizações + notas' : 'Exportar XML de tudo: inutilizações + notas');
+		$('#btn-xml-geral').toggle(geral > 0);
 		var cons = vInutUsadasSemConsulta(), consSel = cons.filter(function (f) { return f.sel; }).length;
 		$('#qtd_consultar_usadas').text(consSel || cons.length);
 		$('#txt_consultar_usadas').text(consSel ? 'Consultar NFC-e selecionadas' : 'Consultar NFC-e em lote');

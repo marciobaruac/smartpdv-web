@@ -1626,6 +1626,165 @@ class FrontBoxController extends Controller
         }
     }
 
+    /**
+     * Um ZIP so com tudo das faixas escolhidas: XML das inutilizacoes e das NFC-e (autorizadas e
+     * canceladas). Usa apenas o que ja esta gravado aqui; nao consulta a SEFAZ.
+     */
+    public function exportarXmlGeral(Request $request)
+    {
+        @set_time_limit(600);
+        $config = ConfigNota::first();
+        if (!$config) {
+            return response('Configuração fiscal não encontrada.', 400);
+        }
+        $faixas = [];
+        foreach ((array) json_decode((string) $request->faixas, true) as $f) {
+            $ini = (int) ($f['inicio'] ?? 0);
+            $fim = (int) ($f['fim'] ?? 0);
+            if ($ini > 0 && $fim >= $ini) {
+                $faixas[] = ['serie' => (int) ($f['serie'] ?? 0), 'inicio' => $ini, 'fim' => $fim];
+            }
+        }
+        if (!$faixas) {
+            return response('Nenhuma faixa escolhida.', 400);
+        }
+        $cnpj = preg_replace('/\D/', '', (string) $request->cnpj_emissor);
+        if (strlen($cnpj) !== 14) {
+            $cnpj = preg_replace('/\D/', '', (string) $config->cnpj);
+        }
+        $ie = preg_replace('/\D/', '', (string) $request->ie_emissor);
+
+        $zipPath = null;
+        $inutPath = null;
+        try {
+            // 1) inutilizacoes: mesmo ZIP do botao proprio, numa pasta
+            $parte = $this->xmlInutilizacoes(Request::create('/', 'POST', ['ie' => $ie, 'faixas' => json_encode($faixas)]));
+            if ($parte instanceof \Symfony\Component\HttpFoundation\BinaryFileResponse) {
+                $inutPath = $parte->getFile()->getPathname();
+            } elseif ($parte->getStatusCode() !== 404) { // 404 = nenhuma inutilizacao nestas faixas
+                throw new \Exception($parte->getContent());
+            }
+
+            $zipPath = tempnam(sys_get_temp_dir(), 'geral');
+            $zip = new \ZipArchive();
+            if ($zip->open($zipPath, \ZipArchive::OVERWRITE) !== true) {
+                throw new \Exception('não foi possível criar o ZIP');
+            }
+            $total = 0;
+            if ($inutPath) {
+                $zi = new \ZipArchive();
+                if ($zi->open($inutPath) !== true) {
+                    throw new \Exception('não foi possível ler os XMLs das inutilizações');
+                }
+                for ($i = 0; $i < $zi->numFiles; $i++) {
+                    $zip->addFromString('inutilizacoes/' . $zi->getNameIndex($i), (string) $zi->getFromIndex($i));
+                    $total++;
+                }
+                $zi->close();
+            }
+
+            // 2) notas com chave gravada na venda
+            $csv = ['serie;numero;situacao;chave;protocolo;data_venda;valor;xml_completo'];
+            $porNumero = $this->vendasComNumeroNfce($faixas);
+            ksort($porNumero);
+            $vistas = [];
+            foreach ($porNumero as $numero => $vendas) {
+                foreach ($vendas as $v) {
+                    $estado = strtoupper($v['estado']);
+                    if (isset($vistas[$v['chave']]) || !in_array($estado, ['APROVADO', 'CANCELADO'], true)
+                        || substr($v['chave'], 6, 14) !== $cnpj || !$this->numeroNasFaixas($v['serie'], $numero, $faixas)) {
+                        continue;
+                    }
+                    $vistas[$v['chave']] = true;
+                    $xml = $this->xmlCompletoNfce($v['chave'], $v['tabela'] === 'venda_caixas' ? (int) $v['id'] : 0);
+                    if ($xml !== null) {
+                        $zip->addFromString(($estado === 'CANCELADO' ? 'notas_canceladas/' : 'notas/') . $v['chave'] . '.xml', $xml);
+                    }
+                    if ($estado === 'CANCELADO') {
+                        foreach ([public_path('xml_nfce_cancelada/'), public_path('public/xml_nfce_cancelada/')] as $dir) {
+                            if (is_file($dir . $v['chave'] . '.xml')) {
+                                $zip->addFromString('notas_canceladas/' . $v['chave'] . '-cancelamento.xml', (string) file_get_contents($dir . $v['chave'] . '.xml'));
+                                break;
+                            }
+                        }
+                    }
+                    $prot = $xml !== null && preg_match('#<nProt>(\d+)</nProt>#', $xml, $m) ? $m[1] : '';
+                    $csv[] = implode(';', [
+                        $v['serie'], $numero, $estado, "'" . $v['chave'], $prot !== '' ? "'" . $prot : '', $v['data'],
+                        number_format($v['valor'], 2, ',', ''), $xml !== null ? 'sim' : 'nao encontrado neste servidor',
+                    ]);
+                    $total++;
+                }
+            }
+
+            // 3) numeros ja usados: resposta salva da SEFAZ, e aviso dos que faltam consultar
+            foreach (NfceInutilizacao::usadosSefaz($ie !== '' ? $ie : null) as $k => $u) {
+                [$serie, $numero] = array_map('intval', explode('-', $k));
+                if (!$this->numeroNasFaixas($serie, $numero, $faixas)) {
+                    continue;
+                }
+                $c = \App\Services\NfceConsultaNumero::daConsultaSalva($u['xml'], $serie, $numero);
+                if ($c) {
+                    $zip->addFromString('consulta_sefaz/' . $c['chave'] . '-consulta.xml', $u['xml']);
+                    $total++;
+                }
+                if ($c ? !isset($vistas[$c['chave']]) : !$this->numeroTemNota($vistas, $cnpj, $serie, $numero)) {
+                    $csv[] = implode(';', [
+                        $serie, $numero, $c ? $c['situacao'] : 'usado na SEFAZ: falta consultar', $c ? "'" . $c['chave'] : '',
+                        $c && $c['protocolo'] ? "'" . $c['protocolo'] : '', '', '', $c ? 'chave nao esta na venda' : 'nao',
+                    ]);
+                    $total++;
+                }
+            }
+
+            if (!$total) {
+                $zip->addFromString('vazio.txt', '');
+                $zip->close();
+                @unlink($zipPath);
+                return response('Nenhuma inutilização ou nota nas faixas escolhidas.', 404);
+            }
+            if (count($csv) > 1) {
+                $zip->addFromString('resumo_notas.csv', "\xEF\xBB\xBF" . implode("\r\n", $csv));
+            }
+            if (!$zip->close()) {
+                throw new \Exception('não foi possível gravar o ZIP');
+            }
+            return response()->download($zipPath, 'xml_geral_' . $cnpj . '_' . date('Ymd_His') . '.zip', ['Content-Type' => 'application/zip'])
+                ->deleteFileAfterSend(true);
+        } catch (\Throwable $e) {
+            if ($zipPath) {
+                @unlink($zipPath);
+            }
+            Log::error('[NFC-e] exportar XML geral', ['erro' => $e->getMessage()]);
+            return response('Não foi possível exportar: ' . $e->getMessage(), 500);
+        } finally {
+            if ($inutPath) {
+                @unlink($inutPath);
+            }
+        }
+    }
+
+    private function numeroNasFaixas(int $serie, int $numero, array $faixas): bool
+    {
+        foreach ($faixas as $f) {
+            if ($f['serie'] === $serie && $numero >= $f['inicio'] && $numero <= $f['fim']) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function numeroTemNota(array $chaves, string $cnpj, int $serie, int $numero): bool
+    {
+        $miolo = $cnpj . '65' . str_pad((string) $serie, 3, '0', STR_PAD_LEFT) . str_pad((string) $numero, 9, '0', STR_PAD_LEFT);
+        foreach ($chaves as $chave => $x) {
+            if (substr((string) $chave, 6, 28) === $miolo) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Devolve [NfceConsultaNumero, cnpj, ie]. $brutos recebe a resposta original por chave consultada. */
     private function criarConsultaNumero(Request $request, $config, array &$brutos = []): array
     {
