@@ -280,6 +280,22 @@ class NfceConsultaNumero
         ];
     }
 
+    /** Comeco do nome dos arquivos baixados: serie2_num148 ou serie3_num17436-27435. */
+    public static function nomeSerieNumero(int $serie, int $inicio, ?int $fim = null): string
+    {
+        return 'serie' . $serie . '_num' . $inicio . ($fim !== null && $fim !== $inicio ? '-' . $fim : '');
+    }
+
+    /** Nome do arquivo da nota com a serie e o numero lidos da propria chave. */
+    public static function nomeArquivo(string $chave, string $tipo = 'NFCe'): string
+    {
+        if (!preg_match('/^\d{44}$/', $chave)) {
+            return $chave . '.xml';
+        }
+        $c = self::decompor($chave);
+        return self::nomeSerieNumero((int) $c['serie'], (int) $c['numero']) . '_' . $tipo . '_' . $chave . '.xml';
+    }
+
     /** O XML completo e mesmo desta nota? Confere chave, serie, numero e CNPJ dentro do XML. */
     public static function xmlConfere(string $xml, string $chave): bool
     {

@@ -460,7 +460,9 @@ class NFCeController extends Controller
 				return response("Arquivo XML não encontrado!!", 404);
 			}
 
-			return response()->download($xmlPath);
+			$nome = strlen((string) $venda->chave) === 44
+				? \App\Services\NfceConsultaNumero::nomeArquivo((string) $venda->chave) : basename($xmlPath);
+			return response()->download($xmlPath, $nome);
 		} catch (\Exception $e) {
 			echo $e->getMessage();
 		}

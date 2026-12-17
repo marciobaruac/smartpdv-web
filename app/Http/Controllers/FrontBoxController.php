@@ -1436,10 +1436,8 @@ class FrontBoxController extends Controller
                 }
             }
 
-            $nome = preg_match('/Id="ID(\d{41})"/', $xml, $m)
-                ? $m[1]
-                : ('serie' . $inut->serie . '_' . $inut->numero_inicio . '_' . $inut->numero_final);
-            $nome .= $ehConsulta ? '-consulta-inutilizacao.xml' : '-procInutNFe.xml';
+            $nome = \App\Services\NfceConsultaNumero::nomeSerieNumero((int) $inut->serie, (int) $inut->numero_inicio, (int) $inut->numero_final)
+                . ($ehConsulta ? '_ja-inutilizada-consulta' : '_inutilizacao') . '_prot' . preg_replace('/\D/', '', (string) $inut->protocolo) . '.xml';
             $zip->addFromString($nome, $xml);
             $xmls[$nome] = $xml;
         }
@@ -1479,7 +1477,9 @@ class FrontBoxController extends Controller
             'faixas' => $lista->count(), 'reconstruidos' => $reconstruidos, 'erros' => count($erros),
         ]);
 
-        $nomeZip = 'inutilizacoes_nfce' . ($faixas ? '_selecionadas' : '') . ($ie !== '' ? '_ie' . $ie : '')
+        $umaFaixa = count($faixas) === 1 && count(reset($faixas)) === 1
+            ? '_' . \App\Services\NfceConsultaNumero::nomeSerieNumero((int) key($faixas), reset($faixas)[0][0], reset($faixas)[0][1]) : '';
+        $nomeZip = 'inutilizacoes_nfce' . $umaFaixa . ($faixas ? '_selecionadas' : '') . ($ie !== '' ? '_ie' . $ie : '')
             . ($request->filled('serie') ? '_serie' . (int) $request->serie : '') . '_' . date('Ymd_His') . '.zip';
         return response()->download($zipPath, $nomeZip, ['Content-Type' => 'application/zip'])->deleteFileAfterSend(true);
     }
@@ -1610,11 +1610,11 @@ class FrontBoxController extends Controller
                 if ($r['chave']) {
                     $completo = $this->xmlCompletoNfce($r['chave'], $r['venda']['id'] ?? 0);
                     if ($completo !== null) {
-                        $arquivos['xml_completo/' . $r['chave'] . '.xml'] = $completo;
+                        $arquivos['xml_completo/' . \App\Services\NfceConsultaNumero::nomeArquivo($r['chave'])] = $completo;
                     }
                     $resposta = \App\Services\NfceConsultaNumero::retornoConsulta($brutos[$r['chave']] ?? '');
                     if ($resposta !== null) {
-                        $arquivos['consulta_sefaz/' . $r['chave'] . '-consulta.xml'] = $resposta;
+                        $arquivos['consulta_sefaz/' . \App\Services\NfceConsultaNumero::nomeArquivo($r['chave'], 'consulta')] = $resposta;
                     }
                 }
                 $csv[] = implode(';', [
@@ -1636,7 +1636,7 @@ class FrontBoxController extends Controller
             }
             $zip->addFromString('resumo.csv', "\xEF\xBB\xBF" . implode("\r\n", $csv));
             $zip->close();
-            return response()->download($zipPath, 'nfce_consultadas_' . date('Ymd_His') . '.zip', ['Content-Type' => 'application/zip'])
+            return response()->download($zipPath, 'nfce_consultadas_' . (count($itens) === 1 ? \App\Services\NfceConsultaNumero::nomeSerieNumero((int) $itens[0]['serie'], (int) $itens[0]['numero']) . '_' : '') . date('Ymd_His') . '.zip', ['Content-Type' => 'application/zip'])
                 ->deleteFileAfterSend(true);
         } catch (\Throwable $e) {
             if ($zipPath) {
@@ -1719,12 +1719,12 @@ class FrontBoxController extends Controller
                     $vistas[$v['chave']] = true;
                     $xml = $this->xmlCompletoNfce($v['chave'], $v['tabela'] === 'venda_caixas' ? (int) $v['id'] : 0);
                     if ($xml !== null) {
-                        $zip->addFromString(($estado === 'CANCELADO' ? 'notas_canceladas/' : 'notas/') . $v['chave'] . '.xml', $xml);
+                        $zip->addFromString(($estado === 'CANCELADO' ? 'notas_canceladas/' : 'notas/') . \App\Services\NfceConsultaNumero::nomeArquivo($v['chave']), $xml);
                     }
                     if ($estado === 'CANCELADO') {
                         foreach ([public_path('xml_nfce_cancelada/'), public_path('public/xml_nfce_cancelada/')] as $dir) {
                             if (is_file($dir . $v['chave'] . '.xml')) {
-                                $zip->addFromString('notas_canceladas/' . $v['chave'] . '-cancelamento.xml', (string) file_get_contents($dir . $v['chave'] . '.xml'));
+                                $zip->addFromString('notas_canceladas/' . \App\Services\NfceConsultaNumero::nomeArquivo($v['chave'], 'cancelamento'), (string) file_get_contents($dir . $v['chave'] . '.xml'));
                                 break;
                             }
                         }
@@ -1746,7 +1746,7 @@ class FrontBoxController extends Controller
                 }
                 $c = \App\Services\NfceConsultaNumero::daConsultaSalva($u['xml'], $serie, $numero);
                 if ($c) {
-                    $zip->addFromString('consulta_sefaz/' . $c['chave'] . '-consulta.xml', $u['xml']);
+                    $zip->addFromString('consulta_sefaz/' . \App\Services\NfceConsultaNumero::nomeArquivo($c['chave'], 'consulta'), $u['xml']);
                     $total++;
                 }
                 if ($c ? !isset($vistas[$c['chave']]) : !$this->numeroTemNota($vistas, $cnpj, $serie, $numero)) {
@@ -1770,7 +1770,7 @@ class FrontBoxController extends Controller
             if (!$zip->close()) {
                 throw new \Exception('não foi possível gravar o ZIP');
             }
-            return response()->download($zipPath, 'xml_geral_' . $cnpj . '_' . date('Ymd_His') . '.zip', ['Content-Type' => 'application/zip'])
+            return response()->download($zipPath, 'xml_geral_' . (count($faixas) === 1 ? \App\Services\NfceConsultaNumero::nomeSerieNumero($faixas[0]['serie'], $faixas[0]['inicio'], $faixas[0]['fim']) . '_' : '') . $cnpj . '_' . date('Ymd_His') . '.zip', ['Content-Type' => 'application/zip'])
                 ->deleteFileAfterSend(true);
         } catch (\Throwable $e) {
             if ($zipPath) {
