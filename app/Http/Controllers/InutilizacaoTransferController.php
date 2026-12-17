@@ -62,7 +62,8 @@ class InutilizacaoTransferController extends Controller
             $arquivo = null;
             if (!empty($r->xml)) {
                 // o id no nome evita sobrescrever quando ha dois registros da mesma faixa
-                $arquivo = 'xml/serie' . $r->serie . '_' . $r->numero_inicio . '_' . $r->numero_final . '_' . $r->id . '-procInutNFe.xml';
+                $arquivo = 'xml/serie' . $r->serie . '_' . $r->numero_inicio . '_' . $r->numero_final . '_' . $r->id
+                    . ($r->status === NfceInutilizacao::STATUS_USADO_SEFAZ ? '-consulta-nfce.xml' : '-procInutNFe.xml');
                 $zip->addFromString($arquivo, $r->xml);
             }
             $registros[] = [
@@ -316,7 +317,9 @@ class InutilizacaoTransferController extends Controller
     private function lerXml(\ZipArchive $zip, array $r): string
     {
         $xml = $zip->getFromName($r['xml_arquivo']);
-        if ($xml === false || stripos($xml, 'inutNFe') === false) {
+        // numero ja usado guarda a consulta da nota; os demais, a inutilizacao
+        $tag = $r['status'] === NfceInutilizacao::STATUS_USADO_SEFAZ ? 'retConsSitNFe' : 'inutNFe';
+        if ($xml === false || stripos($xml, $tag) === false) {
             throw new \InvalidArgumentException('XML inválido na série ' . $r['serie'] . ', número ' . $r['numero_inicio'] . '. Nada foi importado.');
         }
         return $xml;

@@ -35,6 +35,7 @@ class NfceInutilizacao extends Model
     /**
      * Numero que a SEFAZ recusou inutilizar por ja ter sido usado em NFC-e (retorno 241).
      * NAO e uma inutilizacao: fica gravado so para a previa mostrar a situacao certa.
+     * Depois da consulta, xml guarda a resposta da SEFAZ (retConsSitNFe) e protocolo o da nota.
      */
     const STATUS_USADO_SEFAZ = 'usado_sefaz';
 
@@ -53,12 +54,26 @@ class NfceInutilizacao extends Model
         $reg->save();
     }
 
-    /** Numeros ja usados na SEFAZ: ["serie-numero" => "dd/mm/aaaa" da ultima resposta]. */
+    /** Guarda a resposta da consulta no numero ja marcado como usado (nao cria registro novo). */
+    public static function salvarConsultaUsado(int $serie, int $numero, ?string $ie, ?string $protocolo, ?string $xml): void
+    {
+        $dados = array_filter(['protocolo' => $protocolo] + (self::temColunaXml() ? ['xml' => $xml] : []));
+        if ($dados) {
+            self::where('status', self::STATUS_USADO_SEFAZ)->filtroIe($ie)
+                ->where('serie', $serie)->where('numero_inicio', $numero)
+                ->update($dados);
+        }
+    }
+
+    /** Numeros ja usados na SEFAZ: ["serie-numero" => ['data' => dd/mm/aaaa da ultima resposta, 'xml' => consulta salva]]. */
     public static function usadosSefaz(?string $ie = null): array
     {
         $usados = [];
         foreach (self::where('status', self::STATUS_USADO_SEFAZ)->filtroIe($ie)->get() as $r) {
-            $usados[$r->serie . '-' . $r->numero_inicio] = $r->updated_at ? $r->updated_at->format('d/m/Y') : '';
+            $usados[$r->serie . '-' . $r->numero_inicio] = [
+                'data' => $r->updated_at ? $r->updated_at->format('d/m/Y') : '',
+                'xml'  => (string) $r->xml,
+            ];
         }
         return $usados;
     }

@@ -97,8 +97,11 @@ class NfceConsultaNumero
      */
     public function gravarChave(array $res): array
     {
+        if (!empty($res['gravada'])) {
+            return $res;
+        }
         $nao = function (string $msg) use ($res) {
-            return array_merge($res, ['gravada' => false, 'message' => $msg]);
+            return array_merge($res, ['gravada' => false, 'aviso' => $msg]);
         };
         if ($res['situacao'] !== 'autorizada' || empty($res['chave']) || empty($res['venda'])) {
             return $nao('Só dá para gravar a chave de nota autorizada que tenha a venda no sistema.');
@@ -122,7 +125,46 @@ class NfceConsultaNumero
 
     private function situacaoDaChave(array $base, string $chave): array
     {
-        $r = ($this->consultarChave)($chave);
+        // a chave pode ja estar gravada na venda
+        if (!$base['venda']) {
+            $v = DB::table('venda_caixas')->where('chave', $chave)->first(['id', 'estado', 'valor_total', 'created_at']);
+            if ($v) {
+                $base['venda'] = $this->resumoVenda($v);
+                $base['gravada'] = true;
+            }
+        }
+        return self::interpretar($base, $chave, ($this->consultarChave)($chave));
+    }
+
+    /**
+     * Consulta ja salva (retConsSitNFe), para mostrar sem perguntar de novo a SEFAZ.
+     * $vendas = vendas com chave deste numero, como vem na previa.
+     */
+    public static function daConsultaSalva(string $xml, int $serie, int $numero, array $vendas = []): ?array
+    {
+        $r = $xml !== '' ? @simplexml_load_string($xml) : false;
+        $r = $r ? json_decode(json_encode($r), true) : null;
+        $chave = (string) ($r['protNFe']['infProt']['chNFe'] ?? '');
+        if (strlen($chave) !== 44) {
+            return null;
+        }
+        $c = self::decompor($chave);
+        if ($c['serie'] !== $serie || $c['numero'] !== $numero) {
+            return null;
+        }
+        $base = ['serie' => $serie, 'numero' => $numero, 'chave' => null, 'venda' => null, 'salva' => true];
+        foreach ($vendas as $v) {
+            if ($v['chave'] === $chave && $v['tabela'] === 'venda_caixas') {
+                $base['venda'] = ['id' => $v['id'], 'estado' => $v['estado'], 'valor' => $v['valor'], 'data' => $v['data']];
+                $base['gravada'] = true;
+            }
+        }
+        $res = self::interpretar($base, $chave, $r);
+        return $res['chave'] ? $res : null;
+    }
+
+    private static function interpretar(array $base, string $chave, array $r): array
+    {
         $cStat = (string) ($r['cStat'] ?? '');
         $inf = $r['protNFe']['infProt'] ?? [];
         $situacoes = [

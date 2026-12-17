@@ -840,7 +840,7 @@
 						<input type="number" id="consulta_numero_nfce" class="form-control form-control-sm mr-2" style="width:130px" min="1" onkeydown="if (event.key === 'Enter') { event.preventDefault(); vInutConsultarDigitado(); }">
 						<button type="button" id="btn-consulta-numero" class="btn btn-sm btn-primary" onclick="vInutConsultarDigitado()"><i class="la la-search"></i> Foi inutilizado ou virou NFC-e?</button>
 					</div>
-					<small class="text-muted d-block mt-1">Só consulta: não emite nem inutiliza nada.</small>
+					<small class="text-muted d-block mt-1">Não emite nem inutiliza nada. Se a nota estiver autorizada e a venda estiver sem a chave, a chave é gravada na venda.</small>
 					<div id="resultado_consulta_numero" class="mt-2" style="display:none"></div>
 				</div>
 				<div id="box_semie_inutnfce" class="alert alert-light-warning py-2 mb-3" style="display:none">
@@ -935,6 +935,7 @@
 						</button>
 						<div class="ml-auto d-flex align-items-center">
 							<label class="mb-0 mr-3" style="white-space:nowrap"><input type="checkbox" id="chk_ja_inutnfce" checked onchange="vInutDesenhar()"> ver já inutilizadas</label>
+							<input type="text" id="busca_inutnfce" class="form-control form-control-sm mr-3" style="width:210px" placeholder="Buscar número, chave ou protocolo" oninput="vInutDesenhar()">
 							<label class="mb-0 mr-2">Série:</label>
 							<select id="filtro_serie_inutnfce" class="form-control form-control-sm mr-3" style="width:auto" onchange="vInutDesenhar()"><option value="">Todas</option></select>
 							<label class="mb-0 mr-2">Mostrar:</label>
@@ -944,6 +945,8 @@
 								<option value="pendente">Pendentes</option>
 								<option value="erro">Com erro</option>
 								<option value="usada">Já usadas em nota na SEFAZ (241)</option>
+								<option value="nota_ok">Já usadas: nota autorizada encontrada</option>
+								<option value="nota_falta">Já usadas: falta consultar</option>
 								<option value="ok">Inutilizadas agora</option>
 								<option value="ja">Já inutilizadas antes</option>
 								<option value="conflito">Com conflito (aprovada / próximo do PDV)</option>
@@ -1416,7 +1419,8 @@
 	function vInutAcaoHtml(f) {
 		var h = '';
 		if (f.status === 'usada') {
-			h += '<button type="button" class="btn btn-sm btn-light-primary mb-1" onclick="vInutConsultarLinha(' + f.idx + ')" title="Busca na SEFAZ a nota com esta série e número">Consultar NFC-e</button>';
+			h += '<button type="button" class="btn btn-sm btn-light-primary mb-1" onclick="vInutConsultarLinha(' + f.idx + ')" title="Busca na SEFAZ a nota com esta série e número e salva o resultado">' +
+				(f.consulta && f.consulta.chave ? 'Consultar de novo' : 'Consultar NFC-e') + '</button>';
 		}
 		if (f.status === 'usada') {
 			h += '<button type="button" class="btn btn-sm btn-primary mb-1" onclick="vInutXmlNotas([{ serie: ' + f.serie + ', numero: ' + f.inicio + ' }], this)" title="Baixa o XML desta nota"><i class="la la-download"></i> XML da nota</button>';
@@ -1456,7 +1460,7 @@
 		if (c.venda) {
 			h += '<br>Venda PDV #' + c.venda.id + ' de ' + vInutEsc(c.venda.data) + ', ' + vInutValor(c.venda) + ' (' + vInutEsc(c.venda.estado) + ')';
 			if (c.gravada) h += ' — <strong class="text-success">chave gravada</strong>';
-			else if (c.situacao === 'autorizada') h += ', está sem a chave. <a href="javascript:;" onclick="vInutGravarChave(' + c.serie + ',' + c.numero + ',\'' + idx + '\')">Gravar chave na venda</a>';
+			else if (c.situacao === 'autorizada') h += ', está sem a chave.' + (c.aviso ? ' ' + vInutEsc(c.aviso) : '') + ' <a href="javascript:;" onclick="vInutGravarChave(' + c.serie + ',' + c.numero + ',\'' + idx + '\')">Gravar chave na venda</a>';
 			if (c.gravada && c.tem_xml) h += ' · <a href="' + path + 'nfce/baixarXml/' + c.venda.id + '" target="_blank">baixar XML</a>';
 		}
 		return h + '</small>';
@@ -1482,7 +1486,7 @@
 		}
 		$('#btn-consulta-numero').prop('disabled', true);
 		$('#resultado_consulta_numero').text('Consultando...').show();
-		vInutConsultarNumero(serie, numero, false, function (c) {
+		vInutConsultarNumero(serie, numero, true, function (c) {
 			$('#btn-consulta-numero').prop('disabled', false);
 			$('#resultado_consulta_numero').html('Série ' + vInutEsc(serie) + ', número ' + vInutEsc(numero) + ': ' +
 				(c && c.ok ? vInutConsultaHtml(c, '') : '<span class="text-danger">' + vInutEsc(c ? c.message : 'Sem resposta.') + '</span>'));
@@ -1494,6 +1498,15 @@
 			f.consulta = c;
 			f.statusHtml = vInutConsultaHtml(c, f.idx);
 			if (c.protocolo) f.protocolos = [String(c.protocolo)];
+			if (c.gravada && c.venda) {
+				// a venda agora tem a chave: atualiza a coluna "NFC-e no sistema" sem gerar a previa de novo
+				f.temVenda = true;
+				f.periodo = null;
+				f.vendas_total = 1;
+				f.vendas_por_estado = {};
+				f.vendas_por_estado[c.venda.estado] = 1;
+				f.vendas_lista = [{ tabela: 'venda_caixas', id: c.venda.id, serie: c.serie, numero: c.numero, estado: c.venda.estado, data: c.venda.data, chave: c.chave, valor: c.venda.valor }];
+			}
 		} else {
 			f.statusHtml = vInutUsadaHtml(f.usado_sefaz) + '<br><small class="text-danger">Consulta falhou: ' + vInutEsc(c ? c.message : '') + '</small>';
 		}
@@ -1501,6 +1514,7 @@
 		row.find('.inut-status').html(f.statusHtml);
 		row.find('.inut-prot').html(vInutProtocoloHtml(f));
 		row.find('.inut-acao').html(vInutAcaoHtml(f));
+		row.children('td').eq(6).html(vInutVendasHtml(f));
 		vInutResumo();
 	}
 
@@ -1509,7 +1523,7 @@
 		if (!f) return;
 		$('#inut_row_' + idx).find('.inut-acao button').prop('disabled', true);
 		$('#inut_row_' + idx).find('.inut-status').html('<span class="badge badge-light-info">Consultando na SEFAZ...</span>');
-		vInutConsultarNumero(f.serie, f.inicio, false, function (c) {
+		vInutConsultarNumero(f.serie, f.inicio, true, function (c) {
 			vInutAplicarConsulta(f, c);
 			if (callback) callback(c);
 		});
@@ -1555,7 +1569,7 @@
 					if (idx === '') $('#resultado_consulta_numero').html('Série ' + serie + ', número ' + numero + ': ' + vInutConsultaHtml(c, ''));
 					else vInutAplicarConsulta(vInutFaixas[idx], c);
 				}
-				swal(c && c.gravada ? "Pronto" : "Não gravada", c ? c.message : 'Sem resposta.', c && c.gravada ? "success" : "error");
+				swal(c && c.gravada ? "Pronto" : "Não gravada", c ? (c.aviso || c.message) : 'Sem resposta.', c && c.gravada ? "success" : "error");
 			});
 		});
 	}
@@ -1673,7 +1687,7 @@
 	function vInutRenderizar(faixas) {
 		vInutFaixas = faixas || [];
 		vInutOrdem = {campo: 'idx', dir: 1};
-		$('#filtro_inutnfce').val('');
+		$('#filtro_inutnfce, #busca_inutnfce').val('');
 
 		if (!vInutFaixas.length) {
 			$('#lista_inutnfce').html('');
@@ -1716,6 +1730,11 @@
 				f.status = 'usada';
 				f.statusHtml = vInutUsadaHtml(f.usado_sefaz);
 				f.btnTexto = 'Verificar de novo';
+				f.conflito = false; // ja esta resolvida: e nota, nao vai ser inutilizada
+				if (f.consulta) {
+					f.statusHtml = vInutConsultaHtml(f.consulta, idx);
+					if (f.consulta.protocolo) f.protocolos = [String(f.consulta.protocolo)];
+				}
 			}
 		});
 
@@ -1751,7 +1770,7 @@
 		$('#qtd_csv_usadas').text(comCons);
 		$('#btn-csv-usadas').toggle(comCons > 0);
 		if (cont.ja) partes.push(cont.ja + ' já inutilizada(s) antes' + (vInutVerJa() ? '' : ' (ocultas)'));
-		var comVenda = vInutFaixas.filter(function (f) { return f.vendasChave > 0 && f.status !== 'ja' && f.status !== 'ok'; }).length;
+		var comVenda = vInutFaixas.filter(function (f) { return f.vendasChave > 0 && f.status !== 'ja' && f.status !== 'ok' && f.status !== 'usada'; }).length;
 		if (comVenda) partes.push(comVenda + ' pendente(s) com venda com chave');
 		$('#resumo_inutnfce').text(vInutFaixas.length + ' faixa(s), ' + total + ' número(s) — ' + partes.join(', ') + '.');
 		$('#btn-inutilizar-todas-inutnfce').toggle(cont.pendente > 0 && !vInutLoteAtivo);
@@ -1825,12 +1844,26 @@
 		vInutAtualizarSel();
 	}
 
+	// Busca: numero dentro da faixa, ou parte da chave / do protocolo (a partir de 6 digitos)
+	function vInutBate(f, busca) {
+		var n = parseInt(busca, 10);
+		if (busca.length <= 9 && n >= f.inicio && n <= f.fim) return true;
+		if (busca.length < 6) return false;
+		var textos = (f.protocolos || []).concat(f.consulta && f.consulta.chave ? [f.consulta.chave] : [])
+			.concat((f.vendas_lista || []).map(function (v) { return v.chave || ''; }));
+		return textos.some(function (t) { return String(t).indexOf(busca) !== -1; });
+	}
+
 	function vInutDesenhar() {
 		var filtro = $('#filtro_inutnfce').val() || '';
 		var serieFiltro = $('#filtro_serie_inutnfce').val() || '';
+		var busca = String($('#busca_inutnfce').val() || '').replace(/\D/g, '');
 		var campo = vInutOrdem.campo, dir = vInutOrdem.dir;
 		var lista = vInutFaixas.filter(function (f) {
 			if (serieFiltro && String(f.serie) !== serieFiltro) return false;
+			if (busca && !vInutBate(f, busca)) return false;
+			if (filtro === 'nota_ok') return f.status === 'usada' && !!f.consulta && f.consulta.situacao === 'autorizada';
+			if (filtro === 'nota_falta') return vInutConsultavel(f);
 			if (filtro === 'com_xml') return vInutTemXml(f);
 			// ja inutilizada antes: some da lista se "ver ja inutilizadas" estiver desmarcado
 			if (f.status === 'ja' && filtro !== 'ja' && !vInutVerJa()) return false;

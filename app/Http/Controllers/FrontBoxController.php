@@ -1194,8 +1194,17 @@ class FrontBoxController extends Controller
             $range['ja_inutilizados'] = $ja;
             // numero que a SEFAZ ja respondeu estar usado em NFC-e (241): data da resposta
             $range['usado_sefaz'] = $qtd === 1 && $ja === 0
-                ? ($usadosSefaz[(int) $range['serie'] . '-' . $range['inicio']] ?? null)
+                ? ($usadosSefaz[(int) $range['serie'] . '-' . $range['inicio']]['data'] ?? null)
                 : null;
+            if ($range['usado_sefaz'] !== null) {
+                // resultado salvo da ultima consulta: aparece sem precisar consultar de novo
+                $range['consulta'] = \App\Services\NfceConsultaNumero::daConsultaSalva(
+                    $usadosSefaz[(int) $range['serie'] . '-' . $range['inicio']]['xml'], (int) $range['serie'], (int) $range['inicio'], $vendas
+                );
+                if ($range['consulta']) {
+                    $range['consulta']['tem_xml'] = $this->xmlCompletoNfce($range['consulta']['chave'], $range['consulta']['venda']['id'] ?? 0) !== null;
+                }
+            }
             // Bloqueia so venda COM chave de acesso que nao foi rejeitada (APROVADO ou PENDENTE/contingencia).
             // Venda sem chave nunca gerou NFC-e (sem XML), entao o numero pode ser inutilizado.
             $range['vendas_bloqueio'] = array_values(array_filter($vendas, function ($v) {
@@ -1529,8 +1538,13 @@ class FrontBoxController extends Controller
             return response()->json(['ok' => false, 'message' => 'Informe a série e o número da NFC-e.'], 400);
         }
         try {
-            [$consulta, $cnpj, $ie] = $this->criarConsultaNumero($request, $config);
+            $brutos = [];
+            [$consulta, $cnpj, $ie] = $this->criarConsultaNumero($request, $config, $brutos);
             $res = $consulta->consultar($serie, $numero, $cnpj, $ie);
+            if ($res['chave'] && $res['situacao'] !== 'indefinida') {
+                NfceInutilizacao::salvarConsultaUsado($serie, $numero, $ie, $res['protocolo'],
+                    \App\Services\NfceConsultaNumero::retornoConsulta($brutos[$res['chave']] ?? ''));
+            }
             if ($request->filled('gravar')) {
                 $res = $consulta->gravarChave($res);
             }
