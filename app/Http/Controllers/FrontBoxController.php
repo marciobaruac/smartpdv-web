@@ -1063,6 +1063,7 @@ class FrontBoxController extends Controller
 
     public function importarNumerosInutilizacao(Request $request)
     {
+        @set_time_limit(300); // PDF escaneado passa por OCR
         $fileData = $_FILES['arquivo'] ?? null;
 
         if (
@@ -1119,6 +1120,7 @@ class FrontBoxController extends Controller
         if (!empty($parsed['ranges'])) {
             $inutGravadas = NfceInutilizacao::doEmissorAtual($ieEmissor)->where('numero_inicio', '<=', max(array_column($parsed['ranges'], 'fim')))
                 ->where('numero_final', '>=', min(array_column($parsed['ranges'], 'inicio')))
+                ->toBase()
                 ->get(NfceInutilizacao::temColunaIe()
                     ? ['serie', 'numero_inicio', 'numero_final', 'protocolo', 'ie']
                     : ['serie', 'numero_inicio', 'numero_final', 'protocolo']);
@@ -1595,19 +1597,33 @@ class FrontBoxController extends Controller
             $query->whereIn('serie', $series);
         }
 
-        $ranges = $query->get(['numero_inicio', 'numero_final']);
-
-        if ($ranges->isEmpty()) {
-            return [];
+        // junta as faixas que se cruzam, para percorrer numeros e faixas uma vez so
+        // (comparar cada numero com cada faixa estourava o tempo com faixas grandes)
+        $juntas = [];
+        foreach ($query->orderBy('numero_inicio')->toBase()->get(['numero_inicio', 'numero_final']) as $r) {
+            $ini = (int) $r->numero_inicio;
+            $fim = (int) $r->numero_final;
+            $ult = count($juntas) - 1;
+            if ($ult >= 0 && $ini <= $juntas[$ult][1] + 1) {
+                $juntas[$ult][1] = max($juntas[$ult][1], $fim);
+            } else {
+                $juntas[] = [$ini, $fim];
+            }
         }
 
         $jaInutilizados = [];
+        $pos = 0;
+        $total = count($juntas);
+        sort($numbers, SORT_NUMERIC);
         foreach ($numbers as $number) {
-            foreach ($ranges as $range) {
-                if ($number >= $range->numero_inicio && $number <= $range->numero_final) {
-                    $jaInutilizados[] = $number;
-                    break;
-                }
+            while ($pos < $total && $juntas[$pos][1] < $number) {
+                $pos++;
+            }
+            if ($pos >= $total) {
+                break;
+            }
+            if ($number >= $juntas[$pos][0]) {
+                $jaInutilizados[] = $number;
             }
         }
 
