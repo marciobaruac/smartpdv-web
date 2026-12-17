@@ -131,6 +131,11 @@ class NfceConsultaNumero
             '110' => 'denegada', '301' => 'denegada', '302' => 'denegada',
         ];
         $situacao = $situacoes[$cStat] ?? 'indefinida';
+        // a resposta tem que ser da mesma chave (logo, mesma serie e numero)
+        $chaveResposta = (string) ($inf['chNFe'] ?? ($r['chNFe'] ?? ''));
+        if ($situacao !== 'indefinida' && $chaveResposta !== $chave) {
+            return array_merge($base, ['message' => 'A SEFAZ respondeu sobre outra nota (chave ' . $chaveResposta . '). Resultado descartado.']);
+        }
         $textos = [
             'autorizada' => 'NFC-e AUTORIZADA: o número foi usado e a nota vale.',
             'cancelada'  => 'NFC-e CANCELADA: o número foi usado e a nota foi cancelada.',
@@ -139,6 +144,7 @@ class NfceConsultaNumero
         return array_merge($base, [
             'situacao'  => $situacao,
             'chave'     => $chave,
+            'conferido' => self::decompor($chave),
             'protocolo' => $inf['nProt'] ?? null,
             'data'      => $inf['dhRecbto'] ?? null,
             'message'   => $textos[$situacao] ?? ('Existe NFC-e com este número, mas a situação não veio. Resposta: ['
@@ -212,6 +218,37 @@ class NfceConsultaNumero
             }
         }
         return null;
+    }
+
+    /** Dados que estao dentro da chave de 44 digitos. */
+    public static function decompor(string $chave): array
+    {
+        return [
+            'cnpj' => substr($chave, 6, 14), 'modelo' => substr($chave, 20, 2),
+            'serie' => (int) substr($chave, 22, 3), 'numero' => (int) substr($chave, 25, 9),
+            'mes' => substr($chave, 4, 2) . '/20' . substr($chave, 2, 2),
+        ];
+    }
+
+    /** O XML completo e mesmo desta nota? Confere chave, serie, numero e CNPJ dentro do XML. */
+    public static function xmlConfere(string $xml, string $chave): bool
+    {
+        $dom = new \DOMDocument();
+        if ($xml === '' || !@$dom->loadXML($xml)) {
+            return false;
+        }
+        $inf = $dom->getElementsByTagName('infNFe')->item(0);
+        if (!$inf || $inf->getAttribute('Id') !== 'NFe' . $chave || !$dom->getElementsByTagName('SignatureValue')->item(0)) {
+            return false;
+        }
+        $valor = function ($pai, $tag) use ($inf) {
+            $no = $inf->getElementsByTagName($pai)->item(0);
+            $f = $no ? $no->getElementsByTagName($tag)->item(0) : null;
+            return $f ? trim($f->nodeValue) : '';
+        };
+        $c = self::decompor($chave);
+        return (int) $valor('ide', 'serie') === $c['serie'] && (int) $valor('ide', 'nNF') === $c['numero']
+            && $valor('ide', 'mod') === $c['modelo'] && $valor('emit', 'CNPJ') === $c['cnpj'];
     }
 
     public static function montarChave(string $uf, string $aamm, string $cnpj, int $serie, int $numero): string

@@ -1560,7 +1560,7 @@ class FrontBoxController extends Controller
             $brutos = [];
             [$consulta, $cnpj, $ie] = $this->criarConsultaNumero($request, $config, $brutos);
             $arquivos = [];
-            $csv = ['serie;numero;situacao;chave;protocolo;data_autorizacao;valor_venda;xml_completo'];
+            $csv = ['serie;numero;situacao;serie_na_chave;numero_na_chave;chave;protocolo;data_autorizacao;valor_venda;xml_completo'];
             foreach ($itens as $i => $item) {
                 $serie = (int) ($item['serie'] ?? -1);
                 $numero = (int) ($item['numero'] ?? 0);
@@ -1583,7 +1583,7 @@ class FrontBoxController extends Controller
                     }
                 }
                 $csv[] = implode(';', [
-                    $serie, $numero, $r['situacao'], $r['chave'] ? "'" . $r['chave'] : '', $r['protocolo'] ? "'" . $r['protocolo'] : '',
+                    $serie, $numero, $r['situacao'], $r['conferido']['serie'] ?? '', $r['conferido']['numero'] ?? '', $r['chave'] ? "'" . $r['chave'] : '', $r['protocolo'] ? "'" . $r['protocolo'] : '',
                     $r['data'], $r['venda'] ? number_format($r['venda']['valor'], 2, ',', '') : '', $completo !== null ? 'sim' : 'nao',
                 ]);
             }
@@ -1658,7 +1658,7 @@ class FrontBoxController extends Controller
         foreach ([public_path('xml_nfce/'), public_path('public/xml_nfce/'), base_path('xml_nfce/')] as $dir) {
             foreach (array_filter([$chave, $vendaId ?: null]) as $nome) {
                 $xml = is_file($dir . $nome . '.xml') ? (string) @file_get_contents($dir . $nome . '.xml') : '';
-                if (strpos($xml, 'Id="NFe' . $chave . '"') !== false && strpos($xml, '<SignatureValue>') !== false) {
+                if (\App\Services\NfceConsultaNumero::xmlConfere($xml, $chave)) {
                     return $xml;
                 }
             }

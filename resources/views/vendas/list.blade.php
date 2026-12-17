@@ -920,15 +920,6 @@
 						<button type="button" id="btn-inutilizar-semnfce-inutnfce" class="btn btn-success btn-sm spinner-white spinner-right" onclick="vInutSemNfce()" style="display:none" title="Só as faixas pendentes em que nenhuma NFC-e do sistema tem a mesma série e número">
 							Inutilizar pendentes sem NFC-e (<span id="qtd_semnfce_inutnfce">0</span>)
 						</button>
-						<button type="button" id="btn-consultar-usadas" class="btn btn-light-primary btn-sm" onclick="vInutConsultarUsadas()" style="display:none" title="Consulta na SEFAZ cada número já usado e mostra a chave, o protocolo e a situação">
-							<i class="la la-search"></i> Consultar já usadas (<span id="qtd_consultar_usadas">0</span>)
-						</button>
-						<button type="button" id="btn-xml-usadas" class="btn btn-primary btn-sm" onclick="vInutXmlConsultadas()" style="display:none" title="Baixa um ZIP com o XML completo (se estiver neste servidor) e a resposta da SEFAZ de cada nota consultada">
-							<i class="la la-file-archive"></i> Gerar XML das consultadas (<span id="qtd_xml_usadas">0</span>)
-						</button>
-						<button type="button" id="btn-csv-usadas" class="btn btn-light-success btn-sm" onclick="vInutCsvConsultadas()" style="display:none" title="Baixa uma planilha com série, número, situação, chave e protocolo das notas consultadas">
-							<i class="la la-file-excel"></i> Lista para o contador (<span id="qtd_csv_usadas">0</span>)
-						</button>
 						<button type="button" id="btn-parar-inutnfce" class="btn btn-danger btn-sm" onclick="vInutPararLote()" style="display:none">
 							Parar após a atual
 						</button>
@@ -965,6 +956,17 @@
 								<option value="nfce:CANCELADO">NFC-e CANCELADO</option>
 							</select>
 						</div>
+					</div>
+					<div class="mb-2">
+						<button type="button" id="btn-consultar-usadas" class="btn btn-warning btn-sm" onclick="vInutConsultarUsadas()" style="display:none" title="Consulta na SEFAZ as linhas já usadas que estão marcadas (ou todas, se nenhuma estiver marcada)">
+							<i class="la la-search"></i> <span id="txt_consultar_usadas">Consultar NFC-e em lote</span> (<span id="qtd_consultar_usadas">0</span>)
+						</button>
+						<button type="button" id="btn-xml-usadas" class="btn btn-primary btn-sm" onclick="vInutXmlConsultadas()" style="display:none" title="Consulta a SEFAZ e baixa um ZIP com o XML completo (se estiver neste servidor) e a resposta da SEFAZ. Vale para as linhas já usadas marcadas, ou todas se nenhuma estiver marcada">
+							<i class="la la-file-archive"></i> <span id="txt_xml_usadas">Gerar XML das notas</span> (<span id="qtd_xml_usadas">0</span>)
+						</button>
+						<button type="button" id="btn-csv-usadas" class="btn btn-light-success btn-sm" onclick="vInutCsvConsultadas()" style="display:none" title="Baixa uma planilha com série, número, situação, chave e protocolo das notas consultadas">
+							<i class="la la-file-excel"></i> Lista para o contador (<span id="qtd_csv_usadas">0</span>)
+						</button>
 					</div>
 					<div style="height: calc(100vh - 470px); min-height: 320px; overflow-y: auto; border: 1px solid #e4e6ef; border-radius: 4px;">
 						<table class="table table-sm table-hover mb-0">
@@ -1416,8 +1418,8 @@
 		if (f.status === 'usada') {
 			h += '<button type="button" class="btn btn-sm btn-light-primary mb-1" onclick="vInutConsultarLinha(' + f.idx + ')" title="Busca na SEFAZ a nota com esta série e número">Consultar NFC-e</button>';
 		}
-		if (f.consulta && f.consulta.chave) {
-			h += '<button type="button" class="btn btn-sm btn-primary" onclick="vInutXmlNotas([{ serie: ' + f.serie + ', numero: ' + f.inicio + ' }], this)" title="Baixa o XML desta nota"><i class="la la-download"></i> XML da nota</button>';
+		if (f.status === 'usada') {
+			h += '<button type="button" class="btn btn-sm btn-primary mb-1" onclick="vInutXmlNotas([{ serie: ' + f.serie + ', numero: ' + f.inicio + ' }], this)" title="Baixa o XML desta nota"><i class="la la-download"></i> XML da nota</button>';
 		}
 		if (!vInutExportavel(f) && !(f.consulta && f.consulta.chave)) {
 			h += '<button type="button" class="btn btn-sm btn-light-success spinner-white spinner-right inut-btn' + (f.enviando ? ' spinner' : '') + '" ' +
@@ -1442,6 +1444,10 @@
 		var s = vInutSituacoes[c.situacao] || vInutSituacoes.indefinida;
 		var h = '<span class="badge ' + s[0] + '">' + s[1] + '</span> <small>';
 		if (c.chave) {
+			var k = c.conferido || {};
+			if (Number(k.serie) === Number(c.serie) && Number(k.numero) === Number(c.numero)) {
+				h += '<span class="text-success" title="CNPJ, modelo, série e número lidos de dentro da chave que a SEFAZ devolveu"><strong>✔ Série ' + vInutEsc(k.serie) + ' e número ' + vInutEsc(k.numero) + ' conferidos</strong></span> (CNPJ ' + vInutEsc(k.cnpj) + ', emissão ' + vInutEsc(k.mes) + ')<br>';
+			}
 			h += 'Chave <strong>' + vInutEsc(c.chave) + '</strong>' + (c.protocolo ? ' — Prot. ' + vInutEsc(c.protocolo) : '') +
 				(c.data ? ' — ' + vInutEsc(String(c.data).replace(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2}).*$/, '$3/$2/$1 $4')) : '');
 		} else {
@@ -1510,13 +1516,15 @@
 	}
 
 	function vInutUsadasSemConsulta() {
-		return vInutFaixas.filter(function (f) { return f.status === 'usada' && !(f.consulta && f.consulta.chave); });
+		return vInutFaixas.filter(vInutConsultavel);
 	}
 
 	// uma por vez, com intervalo, para a SEFAZ nao bloquear por excesso de consultas
 	function vInutConsultarUsadas() {
-		var fila = vInutUsadasSemConsulta(), achadas = 0, total = fila.length, falhas = 0;
-		if (!total) return;
+		var fila = vInutUsadasSemConsulta(), marcadas = fila.filter(function (f) { return f.sel; });
+		if (marcadas.length) fila = marcadas;
+		var achadas = 0, total = fila.length, falhas = 0;
+		if (!total || vInutProcessando || vInutLoteAtivo) return;
 		$('#btn-consultar-usadas').prop('disabled', true);
 		(function proxima() {
 			var f = falhas < 3 ? fila.shift() : null;
@@ -1559,6 +1567,7 @@
 		fd.append('ie_emissor', vInutIeTela());
 		fd.append('itens', JSON.stringify(itens));
 		$(btn).prop('disabled', true);
+		if (itens.length > 1) swal("Gerando XML", "Consultando " + itens.length + " notas na SEFAZ, cerca de 1 a 2 segundos cada. Aguarde o arquivo baixar.", "info");
 		vInutBaixarZip('frenteCaixa/xmlNumerosNfce', fd, 'nfce_consultadas.zip')
 			.then(function (nome) {
 				swal("Pronto", "ZIP baixado: " + nome + ". A pasta xml_completo tem as notas originais que estavam neste servidor; consulta_sefaz tem a resposta da SEFAZ com o protocolo.", "success");
@@ -1568,10 +1577,10 @@
 	}
 
 	function vInutXmlConsultadas() {
-		var itens = vInutFaixas.filter(function (f) { return f.consulta && f.consulta.chave; })
-			.map(function (f) { return { serie: f.serie, numero: f.inicio }; });
+		var notas = vInutFaixas.filter(function (f) { return f.status === 'usada'; }), marcadas = notas.filter(function (f) { return f.sel; });
+		var itens = (marcadas.length ? marcadas : notas).map(function (f) { return { serie: f.serie, numero: f.inicio }; });
 		if (itens.length > 50) {
-			swal("Atenção", "São " + itens.length + " notas; o limite é 50 por vez. Baixe o XML pelo botão de cada linha.", "warning");
+			swal("Atenção", "São " + itens.length + " notas; o limite é 50 por vez. Marque até 50 linhas.", "warning");
 			return;
 		}
 		if (itens.length) vInutXmlNotas(itens, '#btn-xml-usadas');
@@ -1738,13 +1747,9 @@
 		if (cont.ok) partes.push(cont.ok + ' inutilizada(s)');
 		if (cont.erro) partes.push(cont.erro + ' com erro');
 		if (cont.usada) partes.push(cont.usada + ' já usada(s) em nota na SEFAZ');
-		var semCons = vInutUsadasSemConsulta().length, comCons = vInutFaixas.filter(function (f) { return f.consulta && f.consulta.chave; }).length;
-		$('#qtd_consultar_usadas').text(semCons);
-		$('#btn-consultar-usadas').toggle(semCons > 0);
+		var comCons = vInutFaixas.filter(function (f) { return f.consulta && f.consulta.chave; }).length;
 		$('#qtd_csv_usadas').text(comCons);
 		$('#btn-csv-usadas').toggle(comCons > 0);
-		$('#qtd_xml_usadas').text(comCons);
-		$('#btn-xml-usadas').toggle(comCons > 0);
 		if (cont.ja) partes.push(cont.ja + ' já inutilizada(s) antes' + (vInutVerJa() ? '' : ' (ocultas)'));
 		var comVenda = vInutFaixas.filter(function (f) { return f.vendasChave > 0 && f.status !== 'ja' && f.status !== 'ok'; }).length;
 		if (comVenda) partes.push(comVenda + ' pendente(s) com venda com chave');
@@ -1778,7 +1783,20 @@
 	// faixas desenhadas com o filtro atual
 	var vInutVisiveis = [];
 
+	// Numero ja usado na SEFAZ e ainda sem a chave: pode marcar para consultar em lote
+	function vInutConsultavel(f) {
+		return f.status === 'usada' && !(f.consulta && f.consulta.chave);
+	}
+
 	function vInutAtualizarSel() {
+		var cons = vInutUsadasSemConsulta(), consSel = cons.filter(function (f) { return f.sel; }).length;
+		$('#qtd_consultar_usadas').text(consSel || cons.length);
+		$('#txt_consultar_usadas').text(consSel ? 'Consultar NFC-e selecionadas' : 'Consultar NFC-e em lote');
+		$('#btn-consultar-usadas').toggle(cons.length > 0);
+		var usadas = vInutFaixas.filter(function (f) { return f.status === 'usada'; }), usadasSel = usadas.filter(function (f) { return f.sel; }).length;
+		$('#qtd_xml_usadas').text(usadasSel || usadas.length);
+		$('#txt_xml_usadas').text(usadasSel ? 'Gerar XML das notas selecionadas' : 'Gerar XML das notas');
+		$('#btn-xml-usadas').toggle(usadas.length > 0);
 		var n = vInutFaixas.filter(function (f) { return f.sel && vInutSelecionavel(f); }).length;
 		$('#qtd_sel_inutnfce').text(n);
 		$('#btn-inutilizar-sel-inutnfce').toggle(n > 0 && !vInutLoteAtivo);
@@ -1842,7 +1860,7 @@
 
 		var html = lista.map(function (f) {
 			var faixaTxt = f.inicio === f.fim ? f.inicio : (f.inicio + ' a ' + f.fim);
-			var podeSel = vInutSelecionavel(f) || vInutExportavel(f);
+			var podeSel = vInutSelecionavel(f) || vInutExportavel(f) || f.status === 'usada';
 			return '<tr id="inut_row_' + f.idx + '" class="' + (f.rowClass || '') + '"' + '>' +
 				'<td><input type="checkbox" class="inut-chk" data-idx="' + f.idx + '"' + (podeSel ? '' : ' disabled') + ((podeSel && f.sel) ? ' checked' : '') + ' onchange="vInutMarcar1(' + f.idx + ', this.checked)"></td>' +
 				'<td>' + (f.idx + 1) + '</td>' +
@@ -2063,7 +2081,7 @@
 			row.find('.inut-acao').html(vInutAcaoHtml(f));
 			if (ok) f.sel = false;
 			if (f.status === 'usada') f.sel = false;
-			row.find('.inut-chk').prop('disabled', ok || f.status === 'usada').prop('checked', !ok && !!f.sel);
+			row.find('.inut-chk').prop('disabled', ok).prop('checked', !ok && !!f.sel);
 		}
 		vInutResumo();
 	}
@@ -2156,7 +2174,7 @@
 					r = r || usada; // nao ha o que tentar de novo
 					vInutFaixas[idx].sel = !r; // deu erro: continua marcada para tentar de novo
 					var chk = $('.inut-chk[data-idx="' + idx + '"]');
-					chk.prop('checked', !r).prop('disabled', r);
+					chk.prop('checked', !r).prop('disabled', r && !usada);
 					proxima();
 				});
 			})();
