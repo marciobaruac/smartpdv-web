@@ -944,6 +944,7 @@
 								<option value="com_xml">Todas as inutilizadas (para gerar XML)</option>
 								<option value="pendente">Pendentes</option>
 								<option value="erro">Com erro</option>
+								<option value="nota">Com nota aprovada (não inutilizar)</option>
 								<option value="usada">Já usadas em nota na SEFAZ (241)</option>
 								<option value="nota_ok">Já usadas: nota autorizada encontrada</option>
 								<option value="nota_falta">Já usadas: falta consultar</option>
@@ -961,6 +962,9 @@
 						</div>
 					</div>
 					<div class="mb-2">
+						<button type="button" id="btn-inutilizar-livres" class="btn btn-danger btn-sm" onclick="vInutInutilizarLivres()" style="display:none" title="Envia para a SEFAZ só as linhas com números livres que saíram da separação">
+							Inutilizar os números livres (<span id="qtd_livres_inutnfce">0</span>)
+						</button>
 						<button type="button" id="btn-xml-geral" class="btn btn-success btn-sm" onclick="vInutXmlGeral()" style="display:none" title="Um ZIP só, com o XML das inutilizações e das notas de venda (autorizadas e canceladas). Vale para as linhas marcadas, ou todas as que aparecem na lista se nenhuma estiver marcada">
 							<i class="la la-file-archive"></i> <span id="txt_xml_geral">Exportar XML de tudo</span> (<span id="qtd_xml_geral">0</span>)
 						</button>
@@ -1327,7 +1331,7 @@
 					swal("Não separado", "Não deu para confirmar o número " + n + " na SEFAZ. " + (c ? c.message : '') + " Tente de novo.", "error");
 					return;
 				}
-				if (c.chave || c.situacao === 'inutilizada') usados[n] = true;
+				if (c.chave || c.situacao === 'inutilizada') usados[n] = c.chave ? true : 'inutilizada';
 				if (c.chave) {
 					achadas.push(n);
 					f.numeros_aprovados = (f.numeros_aprovados || []).concat([n]);
@@ -1338,44 +1342,103 @@
 	}
 
 	function vInutSepararLivresFim(f, usados, achadas) {
-		var limite = f.fim;
-		if (f.contemProximo) limite = vInutPdv.proximo - 1;
+		var tipos = {};
+		Object.keys(usados).forEach(function (n) { tipos[n] = usados[n] === 'inutilizada' ? 'avulsa' : 'chave'; });
+		(f.vendas_bloqueio || []).forEach(function (v) { if (/^CANCELADO$/i.test(v.estado)) tipos[v.numero] = 'nota'; });
+		(f.numeros_aprovados || []).forEach(function (n) { tipos[n] = 'nota'; });
 		var base = (f.pendentes && f.pendentes.length) ? f.pendentes : [[f.inicio, f.fim]];
-		var livres = [];
-		base.forEach(function (p) {
-			var ini = null;
-			for (var n = p[0]; n <= Math.min(p[1], limite) + 1; n++) {
-				var livre = n <= Math.min(p[1], limite) && !usados[n];
-				if (livre && ini === null) ini = n;
-				if (!livre && ini !== null) { livres.push([ini, n - 1]); ini = null; }
-			}
-		});
-		var qtd = livres.reduce(function (t, p) { return t + p[1] - p[0] + 1; }, 0);
-		var fora = f.quantidade - qtd - (f.ja_inutilizados || 0);
-		var txtAchadas = achadas.length ? "\n• a consulta na SEFAZ achou nota em: " + achadas.join(', ') + " (não vão ser inutilizados)" : "";
-		if (!qtd) {
-			swal("Nada livre", "Não sobrou número livre para inutilizar nesta faixa" + (f.contemProximo ? " (o restante é a numeração atual do PDV; corrija o contador da série " + f.serie + " e gere a prévia de novo)." : ".") + txtAchadas, "warning");
+
+		// uma linha para cada trecho seguido do mesmo tipo
+		var partes = [], b = 0;
+		for (var n = f.inicio; n <= f.fim; n++) {
+			while (b < base.length && base[b][1] < n) b++;
+			var falta = b < base.length && n >= base[b][0];
+			var tipo = !falta ? 'ja' : (tipos[n] || (f.contemProximo && n >= vInutPdv.proximo ? 'pdv' : 'livre'));
+			var ult = partes[partes.length - 1];
+			if (ult && ult.tipo === tipo) ult.fim = n; else partes.push({ inicio: n, fim: n, tipo: tipo });
+		}
+		function soma(t) { return partes.reduce(function (s, p) { return s + (p.tipo === t ? p.fim - p.inicio + 1 : 0); }, 0); }
+		var txtAchadas = achadas.length ? "\n\nA consulta na SEFAZ achou nota em: " + achadas.join(', ') + "." : "";
+		if (!soma('livre') && !soma('avulsa') && !soma('nota')) {
+			swal("Nada livre", "Não sobrou número livre para inutilizar nesta faixa" + (f.contemProximo ? " (o restante é a numeração atual do PDV; corrija o contador da série " + f.serie + " e gere a prévia de novo)." : "."), "warning");
 			return;
 		}
-		swal({
-			title: "Separar números livres?",
-			text: "Faixa " + f.inicio + " a " + f.fim + " (série " + f.serie + "):\n" +
-				"• livres: " + qtd + " número(s) em " + livres.length + " parte(s): " + livres.slice(0, 6).map(function (p) { return p[0] === p[1] ? p[0] : p[0] + ' a ' + p[1]; }).join(', ') + (livres.length > 6 ? '...' : '') + "\n" +
-				"• ficam de fora: " + fora + " número(s) com NFC-e" + (f.contemProximo ? " ou a partir do próximo número do PDV (" + vInutPdv.proximo + ")" : "") + "." + txtAchadas +
-				"\n\nSeparar ainda não inutiliza nada.",
-			icon: "warning",
-			buttons: ["Cancelar", "Separar"]
-		}).then(function (ok) {
-			if (!ok) return;
-			f.pendentes = livres;
-			f.conflito = false;
-			f.separada = { livres: qtd, fora: fora };
-			f.rowClass = '';
-			f.statusHtml = '<span class="badge badge-light-primary">Pendente — só os livres: ' + qtd + ' número(s) em ' + livres.length + ' parte(s)</span>' +
-				'<br><small class="text-muted">' + fora + ' número(s) com nota ficam de fora</small>';
-			vInutDesenhar();
+
+		// o servidor devolve vendas, protocolos e XML de cada trecho
+		var fd = new FormData();
+		fd.append('arquivo', new File([partes.map(function (p) {
+			return [f.serie, p.inicio, p.fim, p.fim - p.inicio + 1].join(';');
+		}).join('\n')], 'separadas.txt', { type: 'text/plain' }));
+		fd.append('_token', $('#_token').val());
+		fd.append('ie_emissor', vInutIeTela());
+		vInutProcessando = true;
+		$('#inut_row_' + f.idx).find('.inut-status').html('<span class="badge badge-light-info">Separando...</span>');
+		$.ajax({
+			type: 'POST', url: path + 'frenteCaixa/importarNumerosInutilizacao', data: fd,
+			processData: false, contentType: false, dataType: 'json',
+			success: function (res) {
+				vInutProcessando = false;
+				var porFaixa = {};
+				((res && res.ranges) || []).forEach(function (r) { porFaixa[r.serie + '-' + r.inicio + '-' + r.fim] = r; });
+				var linhas = partes.map(function (p) {
+					var r = porFaixa[f.serie + '-' + p.inicio + '-' + p.fim];
+					if (r) r.tipo = p.tipo;
+					return r;
+				});
+				if (linhas.some(function (r) { return !r; })) {
+					vInutDesenhar();
+					swal("Não separado", "O servidor não devolveu todos os trechos. Tente de novo.", "error");
+					return;
+				}
+				// a primeira fica no lugar da original e as outras vao para o fim do array: nao muda o indice de ninguem
+				var rotulo = f.rotulo || String(f.idx + 1), ordem = f.ordem;
+				linhas.forEach(function (r, i) {
+					var idx = i === 0 ? f.idx : vInutFaixas.length;
+					r.rotulo = rotulo + '.' + (i + 1);
+					r.ordem = ordem + '.' + ('0000' + (i + 1)).slice(-5);
+					vInutFaixas[idx] = r;
+					vInutPreparar(r, idx);
+				});
+				$('#filtro_inutnfce, #busca_inutnfce, #filtro_serie_inutnfce').val('');
+				vInutOrdem = {campo: 'idx', dir: 1};
+				vInutDesenhar();
+				var tr = document.getElementById('inut_row_' + f.idx);
+				if (tr && tr.scrollIntoView) tr.scrollIntoView({ block: 'nearest' });
+				var livres = soma('livre') + soma('avulsa');
+				swal("Separado", "A faixa " + f.inicio + " a " + f.fim + " virou " + linhas.length + " linhas (" + rotulo + ".1 a " + rotulo + "." + linhas.length + "):\n" +
+					"• " + livres + " número(s) livre(s): botão Inutilizar\n" +
+					"• " + soma('nota') + " número(s) com nota: botão XML das notas" +
+					(soma('chave') ? "\n• " + soma('chave') + " número(s) com NFC-e ainda não autorizada" : "") +
+					(soma('pdv') ? "\n• " + soma('pdv') + " número(s) da numeração atual do PDV" : "") +
+					(soma('ja') ? "\n• " + soma('ja') + " número(s) já inutilizado(s)" : "") +
+					txtAchadas + "\n\nAinda não foi inutilizado nada.", "success");
+			},
+			error: function () {
+				vInutProcessando = false;
+				vInutDesenhar();
+				swal("Não separado", "O servidor não respondeu. Tente de novo.", "error");
+			}
 		});
 	}
+
+	// Numeros livres que sairam de uma separacao e ainda faltam inutilizar
+	function vInutLivresSeparados() {
+		return vInutFaixas.filter(function (f) { return (f.tipo === 'livre' || f.tipo === 'avulsa') && vInutSelecionavel(f); });
+	}
+
+	function vInutInutilizarLivres() {
+		vInutLote(vInutLivresSeparados().map(function (f) { return f.idx; }), "Inutilizar os números livres?");
+	}
+
+	// XML das notas de uma linha; ate 20 consulta tambem a SEFAZ (traz o protocolo), acima disso so os arquivos salvos
+	function vInutXmlNotasLinha(idx, btn) {
+		var f = vInutFaixas[idx], itens = [];
+		if (!f) return;
+		if (f.quantidade > 20) { vInutXmlGeral([f]); return; }
+		for (var n = f.inicio; n <= f.fim; n++) itens.push({ serie: f.serie, numero: n });
+		vInutXmlNotas(itens, btn);
+	}
+
 
 
 	function vInutVerVendas(idx) {
@@ -1476,7 +1539,10 @@
 		if (f.status === 'usada') {
 			h += '<button type="button" class="btn btn-sm btn-primary mb-1" onclick="vInutXmlNotas([{ serie: ' + f.serie + ', numero: ' + f.inicio + ' }], this)" title="Baixa o XML desta nota"><i class="la la-download"></i> XML da nota</button>';
 		}
-		if (!vInutExportavel(f) && !(f.consulta && f.consulta.chave)) {
+		if (f.status === 'nota') {
+			h += '<button type="button" class="btn btn-sm btn-primary" onclick="vInutXmlNotasLinha(' + f.idx + ', this)" title="Baixa um ZIP com o XML das notas desta linha"><i class="la la-download"></i> XML das notas (' + f.quantidade + ')</button>';
+		}
+		if (!vInutExportavel(f) && f.status !== 'nota' && f.status !== 'bloqueada' && !(f.consulta && f.consulta.chave)) {
 			h += '<button type="button" class="btn btn-sm btn-light-success spinner-white spinner-right inut-btn' + (f.enviando ? ' spinner' : '') + '" ' +
 				((f.btnDisabled || f.enviando) ? 'disabled ' : '') + 'onclick="vInutConfirmar(' + f.idx + ')">' + f.btnTexto + '</button>';
 		}
@@ -1733,7 +1799,80 @@
 			(ps.length > 1 ? ' <small class="text-muted">+' + (ps.length - 1) + '</small>' : '');
 	}
 
-	var vInutPesoStatus = {pendente: 1, erro: 2, usada: 3, bloqueada: 3, ja: 4, ok: 5};
+	var vInutPesoStatus = {pendente: 1, erro: 2, usada: 3, nota: 3, bloqueada: 3, ja: 4, ok: 5};
+
+	// Situacao inicial de cada linha da previa
+	function vInutPreparar(f, idx) {
+		f.idx = idx;
+		f.ordem = f.ordem || ('00000' + idx).slice(-6);
+		f.quantidade = f.fim - f.inicio + 1;
+		var jaTudo = f.ja_inutilizados && f.ja_inutilizados >= f.quantidade;
+		var comNota = 0;
+		if (!jaTudo && f.ja_inutilizados > 0) {
+			var notas = {}, falta = f.quantidade - f.ja_inutilizados;
+			(f.numeros_aprovados || []).forEach(function (n) { notas[n] = true; });
+			(f.vendas_bloqueio || []).forEach(function (v) { if (String(v.estado).toUpperCase() === 'CANCELADO') notas[v.numero] = true; });
+			comNota = Object.keys(notas).filter(function (n) {
+				return (f.faltam || []).some(function (p) { return n >= Number(p[0]) && n <= Number(p[1]); });
+			}).length;
+			if (comNota === falta) jaTudo = true; else comNota = 0;
+		}
+		// Inutiliza exatamente o que a notificacao pede, na serie de cada faixa (sem bloqueio por vendas)
+		f.status = jaTudo ? 'ja' : 'pendente';
+		f.statusHtml = jaTudo
+			? '<span class="badge badge-light-dark">Já inutilizada no sistema</span>' +
+				(comNota ? '<br><small>' + f.ja_inutilizados + ' número(s) inutilizado(s) e ' + comNota + ' com nota (para lançar). Nada pendente.</small>' : '')
+			: (f.ja_inutilizados > 0
+				? '<span class="badge badge-light-warning">Pendente (' + f.ja_inutilizados + ' já inutilizado(s) na faixa)</span>'
+				: '<span class="badge badge-light-primary">Pendente</span>');
+		f.vendasChave = (f.vendas_bloqueio || []).length;
+		f.temVenda = (f.vendas_total || 0) > 0;
+		f.aprovadas = (f.numeros_aprovados || []).length;
+		f.contemProximo = !!(vInutPdv && parseInt(f.serie, 10) === vInutPdv.serie && vInutPdv.proximo >= f.inicio && vInutPdv.proximo <= f.fim);
+		f.conflito = !jaTudo && (f.aprovadas > 0 || f.contemProximo);
+		if (f.conflito) {
+			if (f.aprovadas > 0) f.statusHtml += '<br><span class="badge badge-danger mt-1">' + f.aprovadas + ' número(s) com NFC-e APROVADA</span>';
+			if (f.contemProximo) f.statusHtml += '<br><span class="badge badge-danger mt-1">contém o próximo número do PDV (' + vInutPdv.proximo + ')</span>';
+			f.statusHtml += '<br><button type="button" class="btn btn-xs btn-warning py-0 px-2 mt-1" style="font-size:11px" onclick="vInutSepararLivres(' + idx + ')">separar só os números livres</button>';
+			f.rowClass = 'table-danger';
+		}
+		f.rowClass = jaTudo ? 'inut-apagada' : '';
+		// pedacos que faltam inutilizar (faixa que parou no meio vem com 'faltam' do servidor)
+		f.pendentes = (f.faltam && f.faltam.length && f.ja_inutilizados > 0)
+			? f.faltam.map(function (p) { return [parseInt(p[0], 10), parseInt(p[1], 10)]; })
+			: [[f.inicio, f.fim]];
+		f.btnTexto = 'Inutilizar';
+		f.btnDisabled = jaTudo;
+		if (!jaTudo && f.usado_sefaz) {
+			f.status = 'usada';
+			f.statusHtml = vInutUsadaHtml(f.usado_sefaz);
+			f.btnTexto = 'Verificar de novo';
+			f.conflito = false; // ja esta resolvida: e nota, nao vai ser inutilizada
+			if (f.consulta) {
+				f.statusHtml = vInutConsultaHtml(f.consulta, idx);
+				if (f.consulta.protocolo) f.protocolos = [String(f.consulta.protocolo)];
+			}
+		}
+		// todos os numeros da linha tem nota: nao ha o que inutilizar, so baixar o XML
+		var todasNotas = {};
+		(f.numeros_aprovados || []).forEach(function (n) { todasNotas[n] = true; });
+		(f.vendas_bloqueio || []).forEach(function (v) { if (/^CANCELADO$/i.test(v.estado)) todasNotas[v.numero] = true; });
+		if (f.status === 'pendente' && Object.keys(todasNotas).length >= f.quantidade) {
+			f.status = 'nota';
+			f.conflito = false;
+			f.statusHtml = '<span class="badge badge-success">Com nota: lançar, não inutilizar</span>';
+		} else if (f.status === 'pendente' && (f.tipo === 'chave' || f.tipo === 'pdv')) {
+			f.status = 'bloqueada';
+			f.conflito = false;
+			f.statusHtml = '<span class="badge badge-light-warning">Fora da inutilização</span> <small>' + (f.tipo === 'pdv'
+				? 'Numeração atual do PDV (próximo ' + vInutPdv.proximo + ').'
+				: 'NFC-e com chave e ainda não autorizada: clique em "ver" para enviar a chave antiga.') + '</small>';
+		} else if (f.status === 'pendente' && f.tipo === 'livre') {
+			f.statusHtml = '<span class="badge badge-light-primary">Livre: pode inutilizar</span>';
+		} else if (f.status === 'pendente' && f.tipo === 'avulsa') {
+			f.statusHtml = '<span class="badge badge-light-primary">Já inutilizado na SEFAZ</span> <small>Clique em Inutilizar para gravar o protocolo aqui.</small>';
+		}
+	}
 
 	function vInutRenderizar(faixas) {
 		vInutFaixas = faixas || [];
@@ -1748,57 +1887,7 @@
 			return;
 		}
 
-		vInutFaixas.forEach(function (f, idx) {
-			f.idx = idx;
-			f.quantidade = f.fim - f.inicio + 1;
-			var jaTudo = f.ja_inutilizados && f.ja_inutilizados >= f.quantidade;
-			var comNota = 0;
-			if (!jaTudo && f.ja_inutilizados > 0) {
-				var notas = {}, falta = f.quantidade - f.ja_inutilizados;
-				(f.numeros_aprovados || []).forEach(function (n) { notas[n] = true; });
-				(f.vendas_bloqueio || []).forEach(function (v) { if (String(v.estado).toUpperCase() === 'CANCELADO') notas[v.numero] = true; });
-				comNota = Object.keys(notas).filter(function (n) {
-					return (f.faltam || []).some(function (p) { return n >= Number(p[0]) && n <= Number(p[1]); });
-				}).length;
-				if (comNota === falta) jaTudo = true; else comNota = 0;
-			}
-			// Inutiliza exatamente o que a notificacao pede, na serie de cada faixa (sem bloqueio por vendas)
-			f.status = jaTudo ? 'ja' : 'pendente';
-			f.statusHtml = jaTudo
-				? '<span class="badge badge-light-dark">Já inutilizada no sistema</span>' +
-					(comNota ? '<br><small>' + f.ja_inutilizados + ' número(s) inutilizado(s) e ' + comNota + ' com nota (para lançar). Nada pendente.</small>' : '')
-				: (f.ja_inutilizados > 0
-					? '<span class="badge badge-light-warning">Pendente (' + f.ja_inutilizados + ' já inutilizado(s) na faixa)</span>'
-					: '<span class="badge badge-light-primary">Pendente</span>');
-			f.vendasChave = (f.vendas_bloqueio || []).length;
-			f.temVenda = (f.vendas_total || 0) > 0;
-			f.aprovadas = (f.numeros_aprovados || []).length;
-			f.contemProximo = !!(vInutPdv && parseInt(f.serie, 10) === vInutPdv.serie && vInutPdv.proximo >= f.inicio && vInutPdv.proximo <= f.fim);
-			f.conflito = !jaTudo && (f.aprovadas > 0 || f.contemProximo);
-			if (f.conflito) {
-				if (f.aprovadas > 0) f.statusHtml += '<br><span class="badge badge-danger mt-1">' + f.aprovadas + ' número(s) com NFC-e APROVADA</span>';
-				if (f.contemProximo) f.statusHtml += '<br><span class="badge badge-danger mt-1">contém o próximo número do PDV (' + vInutPdv.proximo + ')</span>';
-				f.statusHtml += '<br><button type="button" class="btn btn-xs btn-warning py-0 px-2 mt-1" style="font-size:11px" onclick="vInutSepararLivres(' + idx + ')">separar só os números livres</button>';
-				f.rowClass = 'table-danger';
-			}
-			f.rowClass = jaTudo ? 'inut-apagada' : '';
-			// pedacos que faltam inutilizar (faixa que parou no meio vem com 'faltam' do servidor)
-			f.pendentes = (f.faltam && f.faltam.length && f.ja_inutilizados > 0)
-				? f.faltam.map(function (p) { return [parseInt(p[0], 10), parseInt(p[1], 10)]; })
-				: [[f.inicio, f.fim]];
-			f.btnTexto = 'Inutilizar';
-			f.btnDisabled = jaTudo;
-			if (!jaTudo && f.usado_sefaz) {
-				f.status = 'usada';
-				f.statusHtml = vInutUsadaHtml(f.usado_sefaz);
-				f.btnTexto = 'Verificar de novo';
-				f.conflito = false; // ja esta resolvida: e nota, nao vai ser inutilizada
-				if (f.consulta) {
-					f.statusHtml = vInutConsultaHtml(f.consulta, idx);
-					if (f.consulta.protocolo) f.protocolos = [String(f.consulta.protocolo)];
-				}
-			}
-		});
+		vInutFaixas.forEach(vInutPreparar);
 
 		var selSerie = $('#filtro_serie_inutnfce').html('<option value="">Todas</option>'), seriesVistas = {};
 		vInutFaixas.forEach(function (f) {
@@ -1822,23 +1911,27 @@
 	}
 
 	function vInutResumo() {
-		var cont = {pendente: 0, erro: 0, usada: 0, bloqueada: 0, ok: 0, ja: 0}, total = 0;
+		var cont = {pendente: 0, erro: 0, usada: 0, nota: 0, bloqueada: 0, ok: 0, ja: 0}, total = 0;
 		vInutFaixas.forEach(function (f) { cont[f.status] = (cont[f.status] || 0) + 1; total += f.quantidade; });
 		var partes = [cont.pendente + ' pendente(s)'];
 		if (cont.ok) partes.push(cont.ok + ' inutilizada(s)');
 		if (cont.erro) partes.push(cont.erro + ' com erro');
+		if (cont.nota) partes.push(cont.nota + ' com nota (não inutilizar)');
 		if (cont.usada) partes.push(cont.usada + ' já usada(s) em nota na SEFAZ');
 		var comCons = vInutFaixas.filter(function (f) { return f.consulta && f.consulta.chave; }).length;
 		$('#qtd_csv_usadas').text(comCons);
 		$('#btn-csv-usadas').toggle(comCons > 0);
 		if (cont.ja) partes.push(cont.ja + ' já inutilizada(s) antes' + (vInutVerJa() ? '' : ' (ocultas)'));
-		var comVenda = vInutFaixas.filter(function (f) { return f.vendasChave > 0 && f.status !== 'ja' && f.status !== 'ok' && f.status !== 'usada'; }).length;
+		var comVenda = vInutFaixas.filter(function (f) { return f.vendasChave > 0 && (f.status === 'pendente' || f.status === 'erro'); }).length;
 		if (comVenda) partes.push(comVenda + ' pendente(s) com venda com chave');
 		$('#resumo_inutnfce').text(vInutFaixas.length + ' faixa(s), ' + total + ' número(s) — ' + partes.join(', ') + '.');
 		$('#btn-inutilizar-todas-inutnfce').toggle(cont.pendente > 0 && !vInutLoteAtivo);
 		var semNfce = vInutFaixas.filter(vInutPendenteSemNfce);
 		$('#qtd_semnfce_inutnfce').text(semNfce.length + ' faixa(s), ' + semNfce.reduce(function (t, f) { return t + f.quantidade; }, 0) + ' nº');
 		$('#btn-inutilizar-semnfce-inutnfce').toggle(semNfce.length > 0 && !vInutLoteAtivo);
+		var livres = vInutLivresSeparados();
+		$('#qtd_livres_inutnfce').text(livres.reduce(function (t, f) { return t + f.quantidade; }, 0));
+		$('#btn-inutilizar-livres').toggle(livres.length > 0 && !vInutLoteAtivo);
 		var semIe = vInutLinhasSemIe();
 		$('#qtd_semie_lote').text(semIe.length);
 		$('#btn_preencher_ie_lote').toggle(semIe.length > 0);
@@ -1881,8 +1974,8 @@
 		return marcadas.length ? marcadas : vInutVisiveis.filter(vInutTemGeral);
 	}
 
-	function vInutXmlGeral() {
-		var faixas = vInutFaixasGeral().map(function (f) { return { serie: f.serie, inicio: f.inicio, fim: f.fim }; });
+	function vInutXmlGeral(linhas) {
+		var faixas = (linhas || vInutFaixasGeral()).map(function (f) { return { serie: f.serie, inicio: f.inicio, fim: f.fim }; });
 		if (!faixas.length) return;
 		var fd = new FormData();
 		fd.append('_token', $('#_token').val());
@@ -1980,19 +2073,20 @@
 
 		lista.sort(function (a, b) {
 			var va, vb;
-			if (campo === 'status') { va = vInutPesoStatus[a.status] || 9; vb = vInutPesoStatus[b.status] || 9; }
+			if (campo === 'idx') { va = a.ordem; vb = b.ordem; }
+			else if (campo === 'status') { va = vInutPesoStatus[a.status] || 9; vb = vInutPesoStatus[b.status] || 9; }
 			else { va = a[campo]; vb = b[campo]; }
 			if (va !== vb) return (va < vb ? -1 : 1) * dir;
-			return a.idx - b.idx;
+			return a.ordem < b.ordem ? -1 : 1;
 		});
 		vInutVisiveis = lista;
 
 		var html = lista.map(function (f) {
 			var faixaTxt = f.inicio === f.fim ? f.inicio : (f.inicio + ' a ' + f.fim);
-			var podeSel = vInutSelecionavel(f) || vInutExportavel(f) || f.status === 'usada';
+			var podeSel = vInutSelecionavel(f) || vInutExportavel(f) || f.status === 'usada' || f.status === 'nota';
 			return '<tr id="inut_row_' + f.idx + '" class="' + (f.rowClass || '') + '"' + '>' +
 				'<td><input type="checkbox" class="inut-chk" data-idx="' + f.idx + '"' + (podeSel ? '' : ' disabled') + ((podeSel && f.sel) ? ' checked' : '') + ' onchange="vInutMarcar1(' + f.idx + ', this.checked)"></td>' +
-				'<td>' + (f.idx + 1) + '</td>' +
+				'<td>' + (f.rotulo || f.idx + 1) + '</td>' +
 				'<td>' + vInutEsc(f.serie) + '</td>' +
 				'<td>' + vInutIeHtml(f) + '</td>' +
 				'<td><strong>' + vInutEsc(faixaTxt) + '</strong></td>' +
@@ -2031,10 +2125,8 @@
 
 		var faixaTxt = f.inicio === f.fim ? f.inicio : (f.inicio + ' a ' + f.fim);
 		swal({
-			title: f.separada ? "Inutilizar só os números livres?" : "Inutilizar faixa?",
-			text: f.separada
-				? "Série " + f.serie + ", faixa " + faixaTxt + ": " + f.separada.livres + " número(s) livre(s). Os " + f.separada.fora + " com nota ficam de fora." + vInutTextoEmissor() + " Isso não pode ser desfeito."
-				: "Série " + f.serie + ", números " + faixaTxt + " (" + f.quantidade + " número(s))." + vInutTextoEmissor() +
+			title: "Inutilizar faixa?",
+			text: "Série " + f.serie + ", números " + faixaTxt + " (" + f.quantidade + " número(s))." + vInutTextoEmissor() +
 				(f.vendasChave > 0 ? "\n\nATENÇÃO: existe(m) " + f.vendasChave + " venda(s) COM CHAVE nesta série/número no sistema." : "") +
 				(f.aprovadas > 0 ? "\n\nPERIGO: " + f.aprovadas + " número(s) desta faixa têm NFC-e APROVADA (números usados). A SEFAZ deve rejeitar." : "") +
 				(f.contemProximo ? "\n\nPERIGO: a faixa contém o próximo número do PDV (" + vInutPdv.proximo + "). Se inutilizar, as próximas vendas serão rejeitadas pela SEFAZ." : "") +
@@ -2282,7 +2374,7 @@
 			var okCount = 0, errCount = 0, usadaCount = 0, pos = 0;
 			vInutLoteAtivo = true;
 			vInutPararPedido = false;
-			$('#btn-inutilizar-sel-inutnfce, #btn-inutilizar-todas-inutnfce, #btn-inutilizar-semnfce-inutnfce').hide();
+			$('#btn-inutilizar-sel-inutnfce, #btn-inutilizar-todas-inutnfce, #btn-inutilizar-semnfce-inutnfce, #btn-inutilizar-livres').hide();
 			$('#btn-parar-inutnfce').prop('disabled', false).text('Parar após a atual').show();
 
 			(function proxima() {
