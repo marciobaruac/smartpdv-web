@@ -1512,6 +1512,160 @@ class FrontBoxController extends Controller
         ]);
     }
 
+    /**
+     * Situacao de um numero de NFC-e pela serie e numero: inutilizado, autorizado, cancelado...
+     * gravar=1 grava a chave na venda que ficou sem ela (a consulta e refeita aqui, nao vem da tela).
+     */
+    public function consultarNumeroNfce(Request $request)
+    {
+        @set_time_limit(120);
+        $serie = (int) $request->serie;
+        $numero = (int) $request->numero;
+        $config = ConfigNota::first();
+        if (!$config) {
+            return response()->json(['ok' => false, 'message' => 'Configuração fiscal não encontrada.'], 400);
+        }
+        if (!$request->filled('serie') || $serie < 0 || $serie > 999 || $numero < 1 || $numero > 999999999) {
+            return response()->json(['ok' => false, 'message' => 'Informe a série e o número da NFC-e.'], 400);
+        }
+        try {
+            [$consulta, $cnpj, $ie] = $this->criarConsultaNumero($request, $config);
+            $res = $consulta->consultar($serie, $numero, $cnpj, $ie);
+            if ($request->filled('gravar')) {
+                $res = $consulta->gravarChave($res);
+            }
+            $res['tem_xml'] = $res['chave'] && $this->xmlCompletoNfce($res['chave'], $res['venda']['id'] ?? 0) !== null;
+            return response()->json(array_merge(['ok' => true], $res));
+        } catch (\Throwable $e) {
+            Log::error('[NFC-e] consulta por numero', ['serie' => $serie, 'numero' => $numero, 'erro' => $e->getMessage()]);
+            return response()->json(['ok' => false, 'message' => 'Não foi possível consultar: ' . $e->getMessage()], 500);
+        }
+    }
+
+    /**
+     * XML das NFC-e achadas por serie e numero. itens = [{serie, numero}] (ate 50).
+     * Para cada nota: o XML original, se estiver neste servidor, e a resposta da SEFAZ
+     * (retConsSitNFe com o protocolo). Nada e remontado: a nota so vale com a assinatura original.
+     */
+    public function xmlNumerosNfce(Request $request)
+    {
+        @set_time_limit(300);
+        $config = ConfigNota::first();
+        if (!$config) {
+            return response('Configuração fiscal não encontrada.', 400);
+        }
+        $itens = array_slice((array) json_decode((string) $request->itens, true), 0, 50);
+        $zipPath = null;
+        try {
+            $brutos = [];
+            [$consulta, $cnpj, $ie] = $this->criarConsultaNumero($request, $config, $brutos);
+            $arquivos = [];
+            $csv = ['serie;numero;situacao;chave;protocolo;data_autorizacao;valor_venda;xml_completo'];
+            foreach ($itens as $i => $item) {
+                $serie = (int) ($item['serie'] ?? -1);
+                $numero = (int) ($item['numero'] ?? 0);
+                if ($serie < 0 || $serie > 999 || $numero < 1 || $numero > 999999999) {
+                    continue;
+                }
+                if ($i > 0) {
+                    usleep(500000); // a SEFAZ bloqueia excesso de consultas
+                }
+                $r = $consulta->consultar($serie, $numero, $cnpj, $ie);
+                $completo = null;
+                if ($r['chave']) {
+                    $completo = $this->xmlCompletoNfce($r['chave'], $r['venda']['id'] ?? 0);
+                    if ($completo !== null) {
+                        $arquivos['xml_completo/' . $r['chave'] . '.xml'] = $completo;
+                    }
+                    $resposta = \App\Services\NfceConsultaNumero::retornoConsulta($brutos[$r['chave']] ?? '');
+                    if ($resposta !== null) {
+                        $arquivos['consulta_sefaz/' . $r['chave'] . '-consulta.xml'] = $resposta;
+                    }
+                }
+                $csv[] = implode(';', [
+                    $serie, $numero, $r['situacao'], $r['chave'] ? "'" . $r['chave'] : '', $r['protocolo'] ? "'" . $r['protocolo'] : '',
+                    $r['data'], $r['venda'] ? number_format($r['venda']['valor'], 2, ',', '') : '', $completo !== null ? 'sim' : 'nao',
+                ]);
+            }
+            if (!$arquivos) {
+                return response('Nenhuma NFC-e encontrada na SEFAZ para os números escolhidos.', 404);
+            }
+
+            $zipPath = tempnam(sys_get_temp_dir(), 'nfce');
+            $zip = new \ZipArchive();
+            if ($zip->open($zipPath, \ZipArchive::OVERWRITE) !== true) {
+                throw new \Exception('não foi possível criar o ZIP');
+            }
+            foreach ($arquivos as $nome => $conteudo) {
+                $zip->addFromString($nome, $conteudo);
+            }
+            $zip->addFromString('resumo.csv', "\xEF\xBB\xBF" . implode("\r\n", $csv));
+            $zip->close();
+            return response()->download($zipPath, 'nfce_consultadas_' . date('Ymd_His') . '.zip', ['Content-Type' => 'application/zip'])
+                ->deleteFileAfterSend(true);
+        } catch (\Throwable $e) {
+            if ($zipPath) {
+                @unlink($zipPath);
+            }
+            Log::error('[NFC-e] xml por numero', ['erro' => $e->getMessage()]);
+            return response('Não foi possível gerar: ' . $e->getMessage(), 500);
+        }
+    }
+
+    /** Devolve [NfceConsultaNumero, cnpj, ie]. $brutos recebe a resposta original por chave consultada. */
+    private function criarConsultaNumero(Request $request, $config, array &$brutos = []): array
+    {
+        $cnpj = preg_replace('/\D/', '', (string) $request->cnpj_emissor);
+        if (strlen($cnpj) !== 14) {
+            $cnpj = preg_replace('/\D/', '', (string) $config->cnpj);
+        }
+        $ie = preg_replace('/\D/', '', (string) $request->ie_emissor);
+
+        // o NFCeService liga display_errors ao carregar, o que sujaria a resposta
+        $nivel = error_reporting();
+        $display = (string) ini_get('display_errors');
+        try {
+            $nfce = new \App\Services\NFCeService([
+                "atualizacao" => date('Y-m-d h:i:s'),
+                "tpAmb" => (int) $config->ambiente,
+                "razaosocial" => $config->razao_social,
+                "siglaUF" => $config->UF,
+                "cnpj" => $cnpj,
+                "schemes" => "PL_009_V4",
+                "versao" => "4.00",
+                "tokenIBPT" => "AAAAAAA",
+                "CSC" => $config->csc,
+                "CSCid" => $config->csc_id
+            ]);
+        } finally {
+            error_reporting($nivel);
+            ini_set('display_errors', $display);
+        }
+
+        $consulta = new \App\Services\NfceConsultaNumero(function ($chave) use ($nfce, &$brutos) {
+            $xml = (string) $nfce->consultarNFCeRetXML((object) ['chave' => $chave]);
+            $brutos[$chave] = $xml;
+            return $xml === '' ? [] : (new \NFePHP\NFe\Common\Standardize($xml))->toArray();
+        }, (string) $config->UF);
+
+        return [$consulta, $cnpj, $ie !== '' ? $ie : null];
+    }
+
+    /** XML original (assinado) da NFC-e gravado neste servidor, se existir e for mesmo desta chave. */
+    private function xmlCompletoNfce(string $chave, int $vendaId = 0): ?string
+    {
+        // com SERVIDOR_WEB=1 o sistema pode ter gravado em public/public/xml_nfce
+        foreach ([public_path('xml_nfce/'), public_path('public/xml_nfce/'), base_path('xml_nfce/')] as $dir) {
+            foreach (array_filter([$chave, $vendaId ?: null]) as $nome) {
+                $xml = is_file($dir . $nome . '.xml') ? (string) @file_get_contents($dir . $nome . '.xml') : '';
+                if (strpos($xml, 'Id="NFe' . $chave . '"') !== false && strpos($xml, '<SignatureValue>') !== false) {
+                    return $xml;
+                }
+            }
+        }
+        return null;
+    }
+
     public function gravarInutilizadosNfce(Request $request)
     {
         $serie        = (int) $request->serie;
