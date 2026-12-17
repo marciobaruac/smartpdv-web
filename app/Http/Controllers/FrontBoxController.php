@@ -1679,7 +1679,9 @@ class FrontBoxController extends Controller
         $inutPath = null;
         try {
             // 1) inutilizacoes: mesmo ZIP do botao proprio, numa pasta
-            $parte = $this->xmlInutilizacoes(Request::create('/', 'POST', ['ie' => $ie, 'faixas' => json_encode($faixas)]));
+            $soNotas = (bool) $request->so_notas;
+            $parte = $soNotas ? response('', 404)
+                : $this->xmlInutilizacoes(Request::create('/', 'POST', ['ie' => $ie, 'faixas' => json_encode($faixas)]));
             if ($parte instanceof \Symfony\Component\HttpFoundation\BinaryFileResponse) {
                 $inutPath = $parte->getFile()->getPathname();
             } elseif ($parte->getStatusCode() !== 404) { // 404 = nenhuma inutilizacao nestas faixas
@@ -1692,6 +1694,7 @@ class FrontBoxController extends Controller
                 throw new \Exception('não foi possível criar o ZIP');
             }
             $total = 0;
+            $semXml = 0;
             if ($inutPath) {
                 $zi = new \ZipArchive();
                 if ($zi->open($inutPath) !== true) {
@@ -1718,6 +1721,7 @@ class FrontBoxController extends Controller
                     }
                     $vistas[$v['chave']] = true;
                     $xml = $this->xmlCompletoNfce($v['chave'], $v['tabela'] === 'venda_caixas' ? (int) $v['id'] : 0);
+                    $semXml += $xml === null ? 1 : 0;
                     if ($xml !== null) {
                         $zip->addFromString(($estado === 'CANCELADO' ? 'notas_canceladas/' : 'notas/') . \App\Services\NfceConsultaNumero::nomeArquivo($v['chave']), $xml);
                     }
@@ -1770,7 +1774,7 @@ class FrontBoxController extends Controller
             if (!$zip->close()) {
                 throw new \Exception('não foi possível gravar o ZIP');
             }
-            return response()->download($zipPath, 'xml_geral_' . (count($faixas) === 1 ? \App\Services\NfceConsultaNumero::nomeSerieNumero($faixas[0]['serie'], $faixas[0]['inicio'], $faixas[0]['fim']) . '_' : '') . $cnpj . '_' . date('Ymd_His') . '.zip', ['Content-Type' => 'application/zip'])
+            return response()->download($zipPath, ($soNotas ? 'xml_notas_' : 'xml_geral_') . (count($faixas) === 1 ? \App\Services\NfceConsultaNumero::nomeSerieNumero($faixas[0]['serie'], $faixas[0]['inicio'], $faixas[0]['fim']) . '_' : '') . $cnpj . '_' . date('Ymd_His') . '.zip', ['Content-Type' => 'application/zip', 'X-Notas-Sem-Xml' => (string) $semXml])
                 ->deleteFileAfterSend(true);
         } catch (\Throwable $e) {
             if ($zipPath) {

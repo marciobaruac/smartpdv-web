@@ -1414,7 +1414,9 @@
 				(v.chave ? '<tr><td colspan="7" class="text-muted pt-0" style="font-size:10px;border-top:0">chave ' + v.chave + ' ' + vInutLinkXml(v) + '</td></tr>' : '');
 		});
 		if ((f.vendas_total || 0) > (f.vendas_lista || []).length) t += '<tr><td colspan="7">... e mais ' + (f.vendas_total - f.vendas_lista.length) + '</td></tr>';
-		div.innerHTML = t + '</tbody></table>';
+		var pe = f.vendas_por_estado || {}, notas = Object.keys(pe).reduce(function (s, e) { return s + (/^(APROVADO|CANCELADO)$/i.test(e) ? pe[e] : 0); }, 0);
+		div.innerHTML = (notas ? '<button type="button" class="btn btn-success btn-sm mb-2" onclick="vInutXmlGeral([vInutFaixas[' + idx + ']], true)"><i class="la la-download"></i> Baixar todos os XML das notas (' + notas + ')</button>' : '') +
+			t + '</tbody></table>';
 		swal({
 			title: 'Vendas na faixa ' + (f.inicio === f.fim ? f.inicio : f.inicio + ' a ' + f.fim) + ' (série ' + f.serie + ')',
 			text: 'NFC-e do sistema com a mesma série e número (da chave). "Enviar chave antiga" transmite a mesma NFC-e para a SEFAZ.',
@@ -1925,7 +1927,7 @@
 		return marcadas.length ? marcadas : vInutVisiveis.filter(vInutTemGeral);
 	}
 
-	function vInutXmlGeral(linhas) {
+	function vInutXmlGeral(linhas, soNotas) {
 		var faixas = (linhas || vInutFaixasGeral()).map(function (f) { return { serie: f.serie, inicio: f.inicio, fim: f.fim }; });
 		if (!faixas.length) return;
 		var fd = new FormData();
@@ -1933,11 +1935,14 @@
 		fd.append('cnpj_emissor', vInutCnpjTela());
 		fd.append('ie_emissor', vInutIeTela());
 		fd.append('faixas', JSON.stringify(faixas));
+		if (soNotas) fd.append('so_notas', '1');
 		$('#btn-xml-geral').prop('disabled', true);
-		swal("Gerando XML", "Juntando inutilizações e notas de " + faixas.length + " linha(s). Aguarde o arquivo baixar.", "info");
+		swal("Gerando XML", "Juntando " + (soNotas ? "as notas" : "inutilizações e notas") + " de " + faixas.length + " linha(s). Aguarde o arquivo baixar.", "info");
 		vInutBaixarZip('frenteCaixa/exportarXmlGeral', fd, 'xml_geral.zip')
 			.then(function (nome) {
-				swal("Pronto", "ZIP baixado: " + nome + ".\n\nPastas: inutilizacoes, notas, notas_canceladas e consulta_sefaz (só as que tiverem arquivo). Confira no resumo_notas.csv se alguma nota ficou sem XML.", "success");
+				swal(vInutSemXml ? "Baixado, mas faltou XML" : "Pronto", "ZIP baixado: " + nome + ".\n\n" + (vInutSemXml
+					? vInutSemXml + " nota(s) não têm o XML salvo neste servidor. Veja quais são no resumo_notas.csv (coluna xml_completo)."
+					: "Todas as notas com chave têm o XML no ZIP. A lista está no resumo_notas.csv."), vInutSemXml ? "warning" : "success");
 			})
 			.catch(function (e) { swal("Erro", String(e.message || e).substring(0, 400), "error"); })
 			.then(function () { $('#btn-xml-geral').prop('disabled', false); });
@@ -2483,11 +2488,14 @@
 	}
 
 	// Baixa o ZIP devolvido pelo servidor (ou mostra o erro)
+	var vInutSemXml = 0; // notas sem XML no ultimo ZIP, informado pelo servidor
+
 	function vInutBaixarZip(url, fd, nomePadrao) {
 		return fetch(path + url, { method: 'POST', body: fd, credentials: 'same-origin' })
 			.then(function (r) {
 				if (!r.ok) return r.text().then(function (t) { throw new Error(t || ('Erro ' + r.status)); });
 				if ((r.headers.get('Content-Type') || '').search(/zip|application\/xml/) === -1) throw new Error('O servidor não devolveu o arquivo. Entre no sistema de novo e tente outra vez.');
+				vInutSemXml = parseInt(r.headers.get('X-Notas-Sem-Xml'), 10) || 0;
 				var m = (r.headers.get('Content-Disposition') || '').match(/filename="?([^";]+)"?/);
 				return r.blob().then(function (b) { return { blob: b, nome: m ? m[1] : nomePadrao }; });
 			})
