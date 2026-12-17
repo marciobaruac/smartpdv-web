@@ -1108,6 +1108,27 @@ class FrontBoxController extends Controller
             }
         }
 
+        // num TXT/CSV toda linha importa; no PDF ha cabecalho e rodape com numeros
+        if ($extension !== 'pdf') {
+            foreach ($parsed['nao_lidas'] ?? [] as $linha) {
+                $avisos[] = 'Linha não lida: ' . mb_substr(mb_convert_encoding($linha, 'UTF-8', 'UTF-8'), 0, 80);
+            }
+            if (empty($parsed['ranges']) && $avisos) {
+                $avisos = array_slice($avisos, 0, 3);
+                $avisos[] = 'Use uma linha por faixa: SÉRIE;INICIAL;FINAL;QUANTIDADE, ou com o cabeçalho inicial;final;serie;especie.';
+            }
+        }
+
+        // faixa sem serie no arquivo: vale a serie da tela, senao a conferencia mistura as series
+        $serieTela = trim((string) $request->serie);
+        if (preg_match('/^\d{1,3}$/', $serieTela)) {
+            foreach ($parsed['ranges'] as $k => $r) {
+                if ($r['serie'] === null) {
+                    $parsed['ranges'][$k]['serie'] = (int) $serieTela;
+                }
+            }
+        }
+
         // IE do emissor escolhida na tela (padrao: Config Nota)
         $ieEmissor = preg_replace('/\D/', '', (string) $request->ie_emissor);
         $ieEmissor = $ieEmissor !== '' ? $ieEmissor : null;
@@ -2059,8 +2080,45 @@ class FrontBoxController extends Controller
         $numbers = [];
         $series = [];
         $ranges = [];
+        $naoLidas = []; // linhas com numero que nao batem com nenhum formato
+        $colunas = null;
+        $incluir = function (int $start, int $end, int $serie) use (&$numbers, &$series, &$ranges) {
+            for ($number = $start; $number <= $end; $number++) {
+                $numbers[$number] = $number;
+            }
+            $series[$serie] = $serie;
+            $ranges[$serie . '-' . $start . '-' . $end] = ['inicio' => $start, 'fim' => $end, 'serie' => $serie];
+        };
 
         foreach (preg_split('/\r\n|\r|\n/', $text) as $line) {
+            // Cabecalho com os nomes das colunas (inicial;final;serie;especie, em qualquer ordem)
+            $campos = array_map('trim', preg_split('/[;,|\t]/', $line));
+            if (!preg_match('/\d/', $line) && count($campos) >= 3) {
+                $mapa = [];
+                foreach ($campos as $pos => $nome) {
+                    foreach (['inicio' => '/inici/i', 'fim' => '/fina|^fim/i', 'serie' => '/s.{1,2}rie/i', 'especie' => '/esp.{1,2}cie|modelo/i'] as $k => $re) {
+                        if (!isset($mapa[$k]) && preg_match($re, $nome)) {
+                            $mapa[$k] = $pos;
+                        }
+                    }
+                }
+                $colunas = isset($mapa['inicio'], $mapa['fim'], $mapa['serie']) ? $mapa : $colunas;
+                continue;
+            }
+            if ($colunas && count($campos) > max($colunas)) {
+                $start = $campos[$colunas['inicio']];
+                $end = $campos[$colunas['fim']];
+                $serie = $campos[$colunas['serie']];
+                $especie = isset($colunas['especie']) ? $campos[$colunas['especie']] : '';
+                if (preg_match('/^\d{1,9}$/', $start) && preg_match('/^\d{1,9}$/', $end) && preg_match('/^\d{1,3}$/', $serie)
+                    && (int) $start > 0 && (int) $end >= (int) $start && (int) $end - (int) $start < 100000
+                    && ($especie === '' || preg_match('/nf[\s-]*c|65/i', $especie))) {
+                    $incluir((int) $start, (int) $end, (int) $serie);
+                } elseif (trim($line) !== '') {
+                    $naoLidas[] = trim($line);
+                }
+                continue;
+            }
             // Anexo I da notificacao SEFAZ-MT: SERIE INICIAL FINAL QUANT_PULO
             // (aceita ; , tab ou espaco). Valida pela quantidade para nao confundir colunas.
             if (preg_match('/^\s*(\d{1,4})[\s;,|]+(\d{1,9})[\s;,|]+(\d{1,9})[\s;,|]+(\d{1,9})[\s;,|]*$/', $line, $match)) {
@@ -2100,22 +2158,16 @@ class FrontBoxController extends Controller
                 }
             }
 
-            if (preg_match('/^\s*(\d{1,9})\s+(\d{1,9})\s+(\d{1,4})\s+nfc/i', $line, $match)) {
-                $start = (int) $match[1];
-                $end = (int) $match[2];
-                $serie = (int) $match[3];
-
-                if ($start > 0 && $end >= $start && ($end - $start) <= 10000) {
-                    for ($number = $start; $number <= $end; $number++) {
-                        $numbers[$number] = $number;
-                    }
-                    $series[$serie] = $serie;
-                    $ranges[$serie . '-' . $start . '-' . $end] = [
-                        'inicio' => $start,
-                        'fim'    => $end,
-                        'serie'  => $serie,
-                    ];
+            // Relatorio "Notas nao lancadas": INICIAL FINAL SERIE ESPECIE (NFC-e / nfc eletronica)
+            if (preg_match('/^\s*(\d{1,9})[\s;,|]+(\d{1,9})[\s;,|]+(\d{1,3})[\s;,|]+nf[\s-]*c/i', $line, $match)) {
+                if ((int) $match[1] > 0 && (int) $match[2] >= (int) $match[1] && (int) $match[2] - (int) $match[1] < 100000) {
+                    $incluir((int) $match[1], (int) $match[2], (int) $match[3]);
+                    continue;
                 }
+            }
+
+            if (preg_match('/\d/', $line)) {
+                $naoLidas[] = trim($line);
             }
         }
 
@@ -2132,6 +2184,7 @@ class FrontBoxController extends Controller
                 'numbers' => array_values($numbers),
                 'series' => array_values($series),
                 'ranges' => $ranges,
+                'nao_lidas' => $naoLidas,
             ];
         }
 
@@ -2141,6 +2194,18 @@ class FrontBoxController extends Controller
                 'series' => [],
                 'ranges' => [],
             ];
+        }
+
+        // So aceita lista simples de numeros (150, 151, 152). Linha com texto ou fora de ordem pode ser
+        // tabela com serie no meio: adivinhar aqui ja fez inutilizar numero na serie errada
+        foreach ($naoLidas as $linha) {
+            preg_match_all('/\d+/', $linha, $m);
+            $ordem = array_map('intval', $m[0]);
+            $certa = array_values(array_unique($ordem));
+            sort($certa, SORT_NUMERIC);
+            if (preg_match('/[^\d\s;,|]/', $linha) || $ordem !== $certa) {
+                return ['numbers' => [], 'series' => [], 'ranges' => [], 'nao_lidas' => $naoLidas];
+            }
         }
 
         preg_match_all('/\b\d{1,9}\b/', $text, $matches);

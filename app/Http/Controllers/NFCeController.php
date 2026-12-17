@@ -1222,6 +1222,12 @@ class NFCeController extends Controller
 		if ($proximoNumero <= 1) {
 			$proximoNumero = 1;
 		}
+		// numero inutilizado na SEFAZ nao pode ser usado: a venda seria rejeitada
+		try {
+			$proximoNumero = \App\Models\NfceInutilizacao::proximoLivre((int) $config->numero_serie_nfce, $proximoNumero);
+		} catch (\Throwable $e) {
+			\Log::warning('[NFC-e] nao conferiu numeros inutilizados', ['erro' => $e->getMessage()]);
+		}
 
 		$venda->NFcNumero = $proximoNumero;
 		$venda->save();

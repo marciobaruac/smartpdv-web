@@ -197,6 +197,42 @@ class NfceInutilizacao extends Model
         return $query->where('status', '<>', self::STATUS_USADO_SEFAZ)->filtroIe($ie);
     }
 
+    /** A faixa inteira ja esta gravada como inutilizada NESTA serie? */
+    public static function faixaGravada(int $serie, int $inicio, int $fim, ?string $ie = null): bool
+    {
+        $n = $inicio;
+        $regs = self::doEmissorAtual($ie)->where('serie', $serie)->where('numero_inicio', '<=', $fim)
+            ->where('numero_final', '>=', $inicio)->orderBy('numero_inicio')->get(['numero_inicio', 'numero_final']);
+        foreach ($regs as $r) {
+            if ((int) $r->numero_inicio > $n) {
+                return false;
+            }
+            $n = max($n, (int) $r->numero_final + 1);
+        }
+        return $n > $fim;
+    }
+
+    /**
+     * Primeiro numero a partir de $numero que nao esta inutilizado na serie. So considera o que foi
+     * gravado com a IE do emissor atual: registro antigo sem IE pode ser de outra empresa.
+     */
+    public static function proximoLivre(int $serie, int $numero): int
+    {
+        $ie = self::emissorAtual()['ie'];
+        if (!self::temColunaIe() || $ie === '') {
+            return $numero;
+        }
+        $regs = self::where('status', '<>', self::STATUS_USADO_SEFAZ)->where('ie', $ie)->where('serie', $serie)
+            ->where('numero_final', '>=', $numero)->orderBy('numero_inicio')->get(['numero_inicio', 'numero_final']);
+        foreach ($regs as $r) {
+            if ((int) $r->numero_inicio > $numero) {
+                break;
+            }
+            $numero = max($numero, (int) $r->numero_final + 1);
+        }
+        return $numero;
+    }
+
     /** So o filtro de IE (sem IE entra tambem). */
     public function scopeFiltroIe($query, ?string $ie = null)
     {

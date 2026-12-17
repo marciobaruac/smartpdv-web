@@ -1043,54 +1043,6 @@
 	}
 
 	// Lê faixas coladas: "150 a 158", "150-158", "150 ate 158", ou números soltos
-	function vInutParseTexto(texto, serie) {
-		var faixas = [];
-		var soltos = {};
-		var linhas = [];
-		(texto || '').split(/\r\n|\r|\n/).forEach(function (l) {
-			// SERIE;INICIAL;FINAL;QTD fica inteira; nas demais o ";" separa faixas
-			if (/^\s*\d{1,4}(\s*;\s*\d{1,9}){3}[\s;]*$/.test(l)) linhas.push(l);
-			else linhas = linhas.concat(l.split(';'));
-		});
-		linhas.forEach(function (linha) {
-			linha = $.trim(linha);
-			if (!linha) return;
-			// Anexo da notificacao: SERIE;INICIAL;FINAL;QTD
-			var a = linha.match(/^(\d{1,4})[\s;,|]+(\d{1,9})[\s;,|]+(\d{1,9})[\s;,|]+(\d{1,9})[\s;,|]*$/);
-			if (a) {
-				var ai = parseInt(a[2], 10), af = parseInt(a[3], 10), aq = parseInt(a[4], 10);
-				if (ai > 0 && af >= ai && af - ai + 1 === aq) {
-					faixas.push({inicio: ai, fim: af, serie: String(parseInt(a[1], 10))});
-					return;
-				}
-			}
-			if (/^[A-Za-z_;\s]+$/.test(linha)) return; // linha de cabecalho
-			var m = linha.match(/^(\d{1,9})\s*(?:a|ao|at[eé]|-|–|—|\/)\s*(\d{1,9})$/i);
-			if (m) {
-				var ini = parseInt(m[1], 10), fim = parseInt(m[2], 10);
-				if (ini > 0 && fim >= ini) {
-					faixas.push({inicio: ini, fim: fim, serie: serie});
-					return;
-				}
-			}
-			(linha.match(/\b\d{1,9}\b/g) || []).forEach(function (n) {
-				var v = parseInt(n, 10);
-				if (v > 0) soltos[v] = true;
-			});
-		});
-
-		var nums = Object.keys(soltos).map(function (n) { return parseInt(n, 10); }).sort(function (a, b) { return a - b; });
-		nums.forEach(function (n) {
-			var ult = faixas.length ? faixas[faixas.length - 1] : null;
-			if (ult && ult._solto && ult.fim === n - 1) { ult.fim = n; return; }
-			faixas.push({inicio: n, fim: n, serie: serie, _solto: true});
-		});
-
-		return faixas.map(function (f) {
-			return {inicio: f.inicio, fim: f.fim, serie: f.serie, quantidade: f.fim - f.inicio + 1, ja_inutilizados: 0};
-		}).sort(function (a, b) { return a.inicio - b.inicio; });
-	}
-
 	function vInutProcessar() {
 		if (vInutProcessando) return;
 		var serie = $.trim($('#serie_inutnfce').val());
@@ -1113,6 +1065,7 @@
 		}
 		formData.append('_token', $('#_token').val());
 		formData.append('ie_emissor', vInutIeTela());
+		formData.append('serie', serie);
 
 		$('#btn-processar-inutnfce').addClass('spinner');
 		var ehPdf = /\.pdf$/i.test(file.name || '');
@@ -1133,10 +1086,11 @@
 				vInutEmissorIe = vInutIeTela() || (res && res.emissor ? res.emissor.ie : '') || '';
 				vInutPdv = (res && res.pdv) ? res.pdv : null;
 				$('#info_arquivo_inutnfce').text(file.name + ': ' + (res && res.message ? res.message : '') + (res && res.via_ocr ? ' (lido por OCR)' : ''));
+				var lista = '';
 				if (res && res.avisos && res.avisos.length && faixas.length) {
-					var lista = res.avisos.slice(0, 15).join('\n');
+					lista = res.avisos.slice(0, 15).join('\n');
 					if (res.avisos.length > 15) lista += '\n... e mais ' + (res.avisos.length - 15) + ' aviso(s).';
-					swal("Confira no PDF", lista, "warning");
+					swal("Confira o arquivo", lista, "warning");
 				}
 				var serieCfg = String($('#serie_inutnfce').data('serie-config') || '');
 				if (res && res.series && res.series.length === 1) {
@@ -1147,7 +1101,7 @@
 					if (difs.length) {
 						swal("Confira a série",
 							"O arquivo é da série " + res.series.join(', ') + " e a série configurada no sistema é " + (serieCfg || '(vazia)') +
-							". Cada faixa será inutilizada na série que aparece na coluna Série da prévia.", "warning");
+							". Cada faixa será inutilizada na série que aparece na coluna Série da prévia." + (lista ? "\n\n" + lista : ""), "warning");
 					}
 				}
 				faixas.forEach(function (f) {
@@ -1159,10 +1113,7 @@
 				$('#btn-processar-inutnfce').removeClass('spinner');
 				var msg = e.responseJSON && e.responseJSON.message ? e.responseJSON.message : 'Não foi possível ler o arquivo.';
 				$('#info_arquivo_inutnfce').text(msg);
-				if (texto && !(input && input.files && input.files[0])) {
-					$('#info_arquivo_inutnfce').text(msg + ' Prévia montada sem conferir vendas do sistema.');
-					vInutRenderizar(vInutParseTexto(texto, serie));
-				}
+				swal("Prévia não gerada", msg, "error");
 			}
 		});
 	}
@@ -1280,7 +1231,7 @@
 		h += '</tbody></table><small class="d-block">Clique numa linha para filtrar a lista. <a href="javascript:;" onclick="vInutMostrarTodas()">Mostrar todas</a></small>';
 		if (vInutPdv) h += '<small>Numeração atual do PDV: série <strong>' + vInutPdv.serie + '</strong>, último número <strong>' + vInutPdv.ultimo + '</strong>.</small>';
 		if (proximo) {
-			h += '<div class="text-danger mt-1"><strong>ATENÇÃO:</strong> a faixa ' + proximo.inicio + ' a ' + proximo.fim + ' (série ' + proximo.serie + ') contém o próximo número do PDV (' + vInutPdv.proximo +
+			h += '<div class="text-danger mt-1"><strong>ATENÇÃO:</strong> a faixa ' + proximo.inicio + ' a ' + proximo.fim + ' (série ' + proximo.serie + ') tem número que o PDV ainda vai usar (próximo: ' + vInutPdv.proximo +
 				'). Inutilizar essa faixa bloqueia as próximas vendas (a SEFAZ rejeita número inutilizado).</div>';
 		}
 		if (conflitos) h += '<div class="text-danger"><strong>' + conflitos + ' faixa(s) com conflito</strong> (NFC-e aprovada ou próximo número do PDV): ficam fora do lote; use "Mostrar: Com conflito" para ver.</div>';
@@ -1767,7 +1718,7 @@
 				type: 'POST', url: path + 'nf/inutilizarnfce', dataType: 'json',
 				data: {
 					justificativa: just, serie: f.serie, ano: $.trim($('#ano_inutnfce').val()),
-					nInicio: f.inicio, nFinal: f.fim,
+					nInicio: f.inicio, nFinal: f.fim, so_protocolo: 1,
 					cnpj_emissor: vInutCnpjTela(), ie_emissor: vInutIeTela(), _token: $('#_token').val()
 				},
 				success: fim,
@@ -1828,11 +1779,11 @@
 		f.vendasChave = (f.vendas_bloqueio || []).length;
 		f.temVenda = (f.vendas_total || 0) > 0;
 		f.aprovadas = (f.numeros_aprovados || []).length;
-		f.contemProximo = !!(vInutPdv && parseInt(f.serie, 10) === vInutPdv.serie && vInutPdv.proximo >= f.inicio && vInutPdv.proximo <= f.fim);
+		f.contemProximo = !!(vInutPdv && parseInt(f.serie, 10) === vInutPdv.serie && vInutPdv.proximo <= f.fim);
 		f.conflito = !jaTudo && (f.aprovadas > 0 || f.contemProximo);
 		if (f.conflito) {
 			if (f.aprovadas > 0) f.statusHtml += '<br><span class="badge badge-danger mt-1">' + f.aprovadas + ' número(s) com NFC-e APROVADA</span>';
-			if (f.contemProximo) f.statusHtml += '<br><span class="badge badge-danger mt-1">contém o próximo número do PDV (' + vInutPdv.proximo + ')</span>';
+			if (f.contemProximo) f.statusHtml += '<br><span class="badge badge-danger mt-1">tem número que o PDV ainda vai usar (próximo: ' + vInutPdv.proximo + ')</span>';
 			f.statusHtml += '<br><button type="button" class="btn btn-xs btn-warning py-0 px-2 mt-1" style="font-size:11px" onclick="vInutSepararLivres(' + idx + ')">separar só os números livres</button>';
 			f.rowClass = 'table-danger';
 		}
@@ -2129,7 +2080,7 @@
 			text: "Série " + f.serie + ", números " + faixaTxt + " (" + f.quantidade + " número(s))." + vInutTextoEmissor() +
 				(f.vendasChave > 0 ? "\n\nATENÇÃO: existe(m) " + f.vendasChave + " venda(s) COM CHAVE nesta série/número no sistema." : "") +
 				(f.aprovadas > 0 ? "\n\nPERIGO: " + f.aprovadas + " número(s) desta faixa têm NFC-e APROVADA (números usados). A SEFAZ deve rejeitar." : "") +
-				(f.contemProximo ? "\n\nPERIGO: a faixa contém o próximo número do PDV (" + vInutPdv.proximo + "). Se inutilizar, as próximas vendas serão rejeitadas pela SEFAZ." : "") +
+				(f.contemProximo ? "\n\nPERIGO: a faixa tem número que o PDV ainda vai usar na série " + f.serie + " (próximo: " + vInutPdv.proximo + "). Confira se a série está certa." : "") +
 				" Isso não pode ser desfeito.",
 			icon: "warning",
 			buttons: ["Cancelar", "Inutilizar"],

@@ -337,6 +337,13 @@ class NotaFiscalController extends Controller
 			$ieTela = preg_replace('/\D/', '', (string) $request->ie_emissor);
 			$emissorInut = NfceInutilizacao::dadosEmissor($ieTela !== '' ? $ieTela : null, $cnpj);
 
+			// "Gerar XML" repete o pedido so para a SEFAZ informar o protocolo. Se a faixa nao esta
+			// inutilizada nesta serie, o mesmo pedido inutilizaria de verdade: nao envia
+			if ($request->so_protocolo && !NfceInutilizacao::faixaGravada(
+				(int) ($request->serie ?: $config->numero_serie_nfce), (int) $request->nInicio, (int) $request->nFinal, $ieTela !== '' ? $ieTela : null)) {
+				return response()->json('Nada foi enviado: esta faixa não está inutilizada na série ' . (int) ($request->serie ?: $config->numero_serie_nfce) . ' no sistema. Gere a prévia de novo.', 409);
+			}
+
 			if($this->getNfceProvider() === 'NUVEM_FISCAL'){
 				$nuvem = new NuvemFiscalNfceService();
 				$result = $nuvem->inutilizarNumeracao(
