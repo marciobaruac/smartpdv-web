@@ -25,6 +25,80 @@ class NfceInutilizacao extends Model
 
     protected $hidden = ['xml'];
 
+    /**
+     * Numeracao que a SEFAZ informou ja estar inutilizada (retorno 563/256): o pedido original
+     * nao foi feito por aqui, entao nao ha XML e ele nao deve ser reconstruido.
+     */
+    const STATUS_JA_SEFAZ = 'ja_inutilizado_sefaz';
+
+    /**
+     * Numero que a SEFAZ recusou inutilizar por ja ter sido usado em NFC-e (retorno 241).
+     * NAO e uma inutilizacao: fica gravado so para a previa mostrar a situacao certa.
+     */
+    const STATUS_USADO_SEFAZ = 'usado_sefaz';
+
+    /** Grava que a SEFAZ informou o numero como ja usado (nao mexe em inutilizacao existente). */
+    public static function registrarUsado(int $serie, int $numero, array $emissor): void
+    {
+        $reg = self::firstOrNew(array_merge([
+            'serie'         => $serie,
+            'numero_inicio' => $numero,
+            'numero_final'  => $numero,
+            'status'        => self::STATUS_USADO_SEFAZ,
+        ], $emissor));
+        $reg->ano = (int) date('Y');
+        $reg->justificativa = 'Numero ja usado em NFC-e na SEFAZ (retorno 241)';
+        $reg->updated_at = now();
+        $reg->save();
+    }
+
+    /** Numeros ja usados na SEFAZ: ["serie-numero" => "dd/mm/aaaa" da ultima resposta]. */
+    public static function usadosSefaz(?string $ie = null): array
+    {
+        $usados = [];
+        foreach (self::where('status', self::STATUS_USADO_SEFAZ)->filtroIe($ie)->get() as $r) {
+            $usados[$r->serie . '-' . $r->numero_inicio] = $r->updated_at ? $r->updated_at->format('d/m/Y') : '';
+        }
+        return $usados;
+    }
+
+    /**
+     * A rejeicao significa que a faixa inteira ja esta inutilizada na SEFAZ?
+     * 563 = ja existe pedido igual (mesma faixa). 256 = algum numero da faixa ja inutilizado,
+     * entao so vale quando a faixa e de um numero so.
+     */
+    public static function rejeicaoJaInutilizada(string $cStat, int $inicio, int $fim): bool
+    {
+        return $cStat === '563' || ($cStat === '256' && $inicio === $fim);
+    }
+
+    /** Protocolo (15 digitos) que a SEFAZ manda entre colchetes no motivo: "[+151240520609270]Rejeicao...". */
+    public static function protocoloDoMotivo(string $xMotivo): ?string
+    {
+        return preg_match('/\[\+?(\d{15})\]/', $xMotivo, $m) ? $m[1] : null;
+    }
+
+    /** Grava a faixa que a SEFAZ informou ja estar inutilizada (sem duplicar). */
+    public static function registrarJaInutilizada(int $serie, int $inicio, int $fim, string $cStat, ?string $protocolo, array $emissor): self
+    {
+        $inut = self::where('status', '<>', self::STATUS_USADO_SEFAZ)->firstOrNew(array_merge([
+            'serie'         => $serie,
+            'numero_inicio' => $inicio,
+            'numero_final'  => $fim,
+        ], $emissor));
+        if (!$inut->exists) {
+            // ano do pedido original: posicoes 4-5 do protocolo (tipo + UF + ano + sequencial)
+            $inut->ano = $protocolo ? 2000 + (int) substr($protocolo, 3, 2) : (int) date('Y');
+            $inut->justificativa = 'Ja inutilizada na SEFAZ (retorno ' . $cStat . ')';
+            $inut->status = self::STATUS_JA_SEFAZ;
+        }
+        if (empty($inut->protocolo)) {
+            $inut->protocolo = $protocolo;
+        }
+        $inut->save();
+        return $inut;
+    }
+
     private static $temColunaXml = null;
 
     /** Campo xml para gravar junto (vazio se a migration 2026_12_12 ainda nao rodou). */
@@ -92,6 +166,13 @@ class NfceInutilizacao extends Model
      * entram tambem, ate serem preenchidos pela rotina.
      */
     public function scopeDoEmissorAtual($query, ?string $ie = null)
+    {
+        // numero usado em NFC-e nao e inutilizacao
+        return $query->where('status', '<>', self::STATUS_USADO_SEFAZ)->filtroIe($ie);
+    }
+
+    /** So o filtro de IE (sem IE entra tambem). */
+    public function scopeFiltroIe($query, ?string $ie = null)
     {
         if (!self::temColunaIe()) {
             return $query;

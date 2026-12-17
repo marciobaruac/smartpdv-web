@@ -364,14 +364,15 @@ class NotaFiscalController extends Controller
 					], $emissorInut));
 				}
 
-				return response()->json([
+				return response()->json($this->tratarJaInutilizada([
 					'infInut' => [
 						'cStat' => $cStat,
 						'xMotivo' => $xMotivo,
 						'nProt' => $result['protocolo'] ?? null,
 					],
 					'nuvem_fiscal' => $result,
-				], empty($result['ok']) ? 401 : 200);
+				], (int) ($request->serie ?: $config->numero_serie_nfce), (int) $request->nInicio, (int) $request->nFinal, $emissorInut),
+				empty($result['ok']) ? 401 : 200);
 			}
 
 			$nfe_service = new NFCeService([
@@ -408,12 +409,48 @@ class NotaFiscalController extends Controller
 					// nao impede o retorno da SEFAZ
 				}
 			}
+			$result = $this->tratarJaInutilizada($result, $serieInut, (int) $request->nInicio, (int) $request->nFinal, $emissorInut);
 			// return response()->json($result, 200);
 			echo json_encode($result);
 		}catch(\Exception $e){
 			return response()->json($e->getMessage(), 401);
 
 		}
+	}
+
+	/**
+	 * SEFAZ rejeitou porque a faixa ja esta inutilizada (563/256): grava no sistema com o
+	 * protocolo que vem no motivo e avisa a tela (ja_inutilizada) para nao mostrar como erro.
+	 */
+	private function tratarJaInutilizada($result, int $serie, int $inicio, int $fim, array $emissor)
+	{
+		if (!is_array($result) || !isset($result['infInut']['cStat'])) {
+			return $result;
+		}
+		$cStat = (string) $result['infInut']['cStat'];
+		// 241 = numero ja usado em NFC-e. So e conclusivo quando a faixa tem um numero
+		if ($cStat === '241' && $inicio === $fim) {
+			try {
+				NfceInutilizacao::registrarUsado($serie, $inicio, $emissor);
+			} catch (\Exception $e) {
+				\Log::error('[Inutilizacao] falha ao gravar numero ja usado', ['erro' => $e->getMessage()]);
+			}
+			$result['numero_usado'] = true;
+			return $result;
+		}
+		if (!NfceInutilizacao::rejeicaoJaInutilizada($cStat, $inicio, $fim)) {
+			return $result;
+		}
+		$protocolo = NfceInutilizacao::protocoloDoMotivo((string) ($result['infInut']['xMotivo'] ?? ''));
+		try {
+			$inut = NfceInutilizacao::registrarJaInutilizada($serie, $inicio, $fim, $cStat, $protocolo, $emissor);
+			$result['infInut']['nProt'] = $inut->protocolo;
+			$result['ja_inutilizada'] = true;
+		} catch (\Exception $e) {
+			// nao gravou: a tela continua mostrando a rejeicao original
+			\Log::error('[Inutilizacao] falha ao gravar faixa ja inutilizada', ['erro' => $e->getMessage()]);
+		}
+		return $result;
 	}
 
 	private function getNfceProvider(): string

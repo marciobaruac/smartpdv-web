@@ -1120,11 +1120,12 @@ class FrontBoxController extends Controller
             $inutGravadas = NfceInutilizacao::doEmissorAtual($ieEmissor)->where('numero_inicio', '<=', max(array_column($parsed['ranges'], 'fim')))
                 ->where('numero_final', '>=', min(array_column($parsed['ranges'], 'inicio')))
                 ->get(NfceInutilizacao::temColunaIe()
-                    ? ['serie', 'numero_inicio', 'numero_final', 'ie']
-                    : ['serie', 'numero_inicio', 'numero_final']);
+                    ? ['serie', 'numero_inicio', 'numero_final', 'protocolo', 'ie']
+                    : ['serie', 'numero_inicio', 'numero_final', 'protocolo']);
         }
 
         $vendasPorNumero = $this->vendasComNumeroNfce($parsed['ranges']);
+        $usadosSefaz = NfceInutilizacao::usadosSefaz($ieEmissor);
 
         $ranges = [];
         foreach ($parsed['ranges'] as $range) {
@@ -1135,6 +1136,7 @@ class FrontBoxController extends Controller
                 // soma a sobreposicao com as inutilizacoes gravadas da mesma serie
                 $cobertos = [];
                 $iesGravadas = [];
+                $protocolos = [];
                 foreach ($inutGravadas as $g) {
                     if ((int) $g->serie !== (int) $range['serie']) {
                         continue;
@@ -1144,9 +1146,13 @@ class FrontBoxController extends Controller
                     if ($ini <= $fim) {
                         $cobertos[] = [$ini, $fim];
                         $iesGravadas[(string) ($g->ie ?? '') !== '' ? (string) $g->ie : 'sem IE'] = true;
+                        if (!empty($g->protocolo)) {
+                            $protocolos[] = (string) $g->protocolo;
+                        }
                     }
                 }
                 $range['ie_gravada'] = implode(', ', array_keys($iesGravadas));
+                $range['protocolos'] = array_values(array_unique($protocolos));
                 usort($cobertos, function ($a, $b) { return $a[0] <=> $b[0]; });
                 $ate = $range['inicio'] - 1;
                 $faltam = [];
@@ -1178,6 +1184,10 @@ class FrontBoxController extends Controller
             }
             $range['quantidade'] = $qtd;
             $range['ja_inutilizados'] = $ja;
+            // numero que a SEFAZ ja respondeu estar usado em NFC-e (241): data da resposta
+            $range['usado_sefaz'] = $qtd === 1 && $ja === 0
+                ? ($usadosSefaz[(int) $range['serie'] . '-' . $range['inicio']] ?? null)
+                : null;
             // Bloqueia so venda COM chave de acesso que nao foi rejeitada (APROVADO ou PENDENTE/contingencia).
             // Venda sem chave nunca gerou NFC-e (sem XML), entao o numero pode ser inutilizado.
             $range['vendas_bloqueio'] = array_values(array_filter($vendas, function ($v) {
@@ -1295,7 +1305,7 @@ class FrontBoxController extends Controller
             return response('Configuração fiscal não encontrada.', 400);
         }
 
-        $q = NfceInutilizacao::where('status', 'inutilizado')
+        $q = NfceInutilizacao::whereIn('status', ['inutilizado', NfceInutilizacao::STATUS_JA_SEFAZ])
             ->whereNotNull('protocolo')->where('protocolo', '<>', '');
         $ie = preg_replace('/\D/', '', (string) $request->ie);
         if ($ie !== '' && NfceInutilizacao::temColunaIe()) {
@@ -1354,6 +1364,10 @@ class FrontBoxController extends Controller
         }
 
         foreach ($lista as $inut) {
+            // pedido original feito fora do sistema: so entra no resumo, com o protocolo
+            if ($inut->status === NfceInutilizacao::STATUS_JA_SEFAZ) {
+                continue;
+            }
             $xml = $inut->xml;
             if (empty($xml)) {
                 try {
@@ -1395,7 +1409,7 @@ class FrontBoxController extends Controller
                 $inut->serie, $inut->numero_inicio, $inut->numero_final,
                 $inut->numero_final - $inut->numero_inicio + 1,
                 $inut->protocolo, (string) $inut->created_at, $inut->ie, $inut->cnpj,
-                empty($inut->xml) ? 'erro' : ($inut->xml_reconstruido ? 'reconstruido pelo protocolo' : 'retorno original SEFAZ'),
+                $inut->status === NfceInutilizacao::STATUS_JA_SEFAZ ? 'sem XML: ja estava inutilizada na SEFAZ' : (empty($inut->xml) ? 'erro' : ($inut->xml_reconstruido ? 'reconstruido pelo protocolo' : 'retorno original SEFAZ')),
             ]);
         }
         $zip->addFromString('resumo_inutilizacoes.csv', "\xEF\xBB\xBF" . implode("\r\n", $linhas));

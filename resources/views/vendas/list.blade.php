@@ -816,6 +816,20 @@
 					<small class="text-muted d-block mt-1">Vale só para a inutilização (a Config Nota não é alterada). O CNPJ vai para a SEFAZ e CNPJ/IE ficam gravados em cada inutilização. O certificado usado é o cadastrado no sistema.</small>
 					<small id="aviso_emissor_inutnfce" class="d-block mt-1"></small>
 				</div>
+				<div class="alert alert-light-info py-2 mb-3">
+					<div class="d-flex flex-wrap align-items-center">
+						<strong class="mr-3">Levar inutilizações para outro servidor</strong>
+						<button type="button" id="btn-transf-exportar" class="btn btn-sm btn-primary mr-2" onclick="vInutTransfExportar()" title="Baixa um ZIP com todas as inutilizações gravadas neste banco (todos os CNPJs) e os XMLs">
+							<i class="la la-download"></i> 1. Exportar tudo (dados + XML)
+						</button>
+						<button type="button" id="btn-transf-importar" class="btn btn-sm btn-success" onclick="$('#arquivo_transf_inut').val('').click()" title="No outro servidor, escolha o ZIP baixado no passo 1. Mostra os CNPJs para conferir antes de gravar">
+							<i class="la la-upload"></i> 2. Importar dados
+						</button>
+						<input type="file" id="arquivo_transf_inut" accept=".zip" style="display:none" onchange="vInutTransfPrevia()">
+					</div>
+					<small class="text-muted d-block mt-1">Só copia o que já foi feito; não envia nada à SEFAZ. Importar de novo não duplica.</small>
+					<div id="box_transf_inut" class="mt-2" style="display:none"></div>
+				</div>
 				<div id="box_semie_inutnfce" class="alert alert-light-warning py-2 mb-3" style="display:none">
 					<div id="texto_semie_inutnfce" class="mb-2"></div>
 					<div class="form-inline">
@@ -884,6 +898,9 @@
 						<button type="button" id="btn-xml-sel-inutnfce" class="btn btn-primary btn-sm" onclick="vInutXmlSelecionadas()" style="display:none" title="Baixa um ZIP só com o XML das faixas já inutilizadas que estão marcadas na lista">
 							<i class="la la-file-archive"></i> Exportar XML das selecionadas (<span id="qtd_xml_sel_inutnfce">0</span>)
 						</button>
+						<button type="button" id="btn-xml-filtro-inutnfce" class="btn btn-light-primary btn-sm" onclick="vInutXmlFiltradas()" style="display:none" title="Baixa um ZIP com o XML de todas as faixas inutilizadas que aparecem na lista com o filtro atual, sem precisar marcar">
+							<i class="la la-file-archive"></i> Gerar XML das faixas filtradas (<span id="qtd_xml_filtro_inutnfce">0</span>)
+						</button>
 						<button type="button" id="btn-inutilizar-todas-inutnfce" class="btn btn-light-warning btn-sm spinner-white spinner-right" onclick="vInutTodas()" style="display:none">
 							Inutilizar todas as pendentes
 						</button>
@@ -904,13 +921,17 @@
 							Preencher IE das já inutilizadas sem IE (<span id="qtd_semie_lote">0</span>)
 						</button>
 						<div class="ml-auto d-flex align-items-center">
-							<label class="mb-0 mr-3" style="white-space:nowrap"><input type="checkbox" id="chk_ja_inutnfce" onchange="vInutDesenhar()"> ver já inutilizadas</label>
+							<label class="mb-0 mr-3" style="white-space:nowrap"><input type="checkbox" id="chk_ja_inutnfce" checked onchange="vInutDesenhar()"> ver já inutilizadas</label>
+							<label class="mb-0 mr-2">Série:</label>
+							<select id="filtro_serie_inutnfce" class="form-control form-control-sm mr-3" style="width:auto" onchange="vInutDesenhar()"><option value="">Todas</option></select>
 							<label class="mb-0 mr-2">Mostrar:</label>
 							<select id="filtro_inutnfce" class="form-control form-control-sm" style="width:auto" onchange="vInutDesenhar()">
 								<option value="">Todas</option>
+								<option value="com_xml">Todas as inutilizadas (para gerar XML)</option>
 								<option value="pendente">Pendentes</option>
 								<option value="erro">Com erro</option>
-								<option value="ok">Inutilizadas</option>
+								<option value="usada">Já usadas em nota na SEFAZ (241)</option>
+								<option value="ok">Inutilizadas agora</option>
 								<option value="ja">Já inutilizadas antes</option>
 								<option value="conflito">Com conflito (aprovada / próximo do PDV)</option>
 								<option value="pendente_sem_nfce">Pendentes sem NFC-e (série + número)</option>
@@ -936,7 +957,8 @@
 									<th style="cursor:pointer" onclick="vInutOrdenar('inicio')">Faixa <span class="inut-sort" data-campo="inicio"></span></th>
 									<th style="width:90px; cursor:pointer" onclick="vInutOrdenar('quantidade')" title="Clique para ordenar pela quantidade">Qtd <span class="inut-sort" data-campo="quantidade"></span></th>
 									<th style="width:200px; cursor:pointer" onclick="vInutOrdenar('vendasChave')" title="NFC-e do sistema com a mesma SÉRIE e NÚMERO da faixa (tirados da chave). Clique para ordenar">NFC-e no sistema <span class="inut-sort" data-campo="vendasChave"></span></th>
-									<th style="width:45%; cursor:pointer" onclick="vInutOrdenar('status')">Status <span class="inut-sort" data-campo="status"></span></th>
+									<th style="width:150px" title="Protocolo da inutilização na SEFAZ">Protocolo</th>
+									<th style="width:38%; cursor:pointer" onclick="vInutOrdenar('status')">Status <span class="inut-sort" data-campo="status"></span></th>
 									<th style="width:130px"></th>
 								</tr>
 							</thead>
@@ -990,7 +1012,13 @@
 	function vInutParseTexto(texto, serie) {
 		var faixas = [];
 		var soltos = {};
-		(texto || '').split(/\r\n|\r|\n|;/).forEach(function (linha) {
+		var linhas = [];
+		(texto || '').split(/\r\n|\r|\n/).forEach(function (l) {
+			// SERIE;INICIAL;FINAL;QTD fica inteira; nas demais o ";" separa faixas
+			if (/^\s*\d{1,4}(\s*;\s*\d{1,9}){3}[\s;]*$/.test(l)) linhas.push(l);
+			else linhas = linhas.concat(l.split(';'));
+		});
+		linhas.forEach(function (linha) {
 			linha = $.trim(linha);
 			if (!linha) return;
 			// Anexo da notificacao: SERIE;INICIAL;FINAL;QTD
@@ -1353,7 +1381,21 @@
 		if (f.status === 'ok') return '<strong>' + vInutEsc(f.ieUsada || vInutEmissorIe || '-') + '</strong>';
 		return '<span class="text-muted">' + vInutEsc(vInutEmissorIe || '-') + '</span>';
 	}
-	var vInutPesoStatus = {pendente: 1, erro: 2, bloqueada: 3, ja: 4, ok: 5};
+
+	// SEFAZ respondeu 241: o numero ja tem NFC-e, entao nao da para inutilizar
+	function vInutUsadaHtml(data) {
+		return '<span class="badge badge-warning">Número já usado na SEFAZ</span> <small>Não pode ser inutilizado. Consulte a nota no portal da SEFAZ' +
+			' (retorno 241' + (data ? ' em ' + vInutEsc(data) : '') + ').</small>';
+	}
+
+	function vInutProtocoloHtml(f) {
+		var ps = f.protocolos || [];
+		if (!ps.length) return '<span class="text-muted">-</span>';
+		return '<strong title="' + vInutEsc(ps.join(', ')) + '">' + vInutEsc(ps[0]) + '</strong>' +
+			(ps.length > 1 ? ' <small class="text-muted">+' + (ps.length - 1) + '</small>' : '');
+	}
+
+	var vInutPesoStatus = {pendente: 1, erro: 2, usada: 3, bloqueada: 3, ja: 4, ok: 5};
 
 	function vInutRenderizar(faixas) {
 		vInutFaixas = faixas || [];
@@ -1397,6 +1439,18 @@
 				: [[f.inicio, f.fim]];
 			f.btnTexto = 'Inutilizar';
 			f.btnDisabled = jaTudo;
+			if (!jaTudo && f.usado_sefaz) {
+				f.status = 'usada';
+				f.statusHtml = vInutUsadaHtml(f.usado_sefaz);
+				f.btnTexto = 'Verificar de novo';
+			}
+		});
+
+		var selSerie = $('#filtro_serie_inutnfce').html('<option value="">Todas</option>'), seriesVistas = {};
+		vInutFaixas.forEach(function (f) {
+			if (seriesVistas[f.serie]) return;
+			seriesVistas[f.serie] = true;
+			selSerie.append($('<option>').val(f.serie).text(f.serie));
 		});
 
 		$('#box_previa_inutnfce').show();
@@ -1414,11 +1468,12 @@
 	}
 
 	function vInutResumo() {
-		var cont = {pendente: 0, erro: 0, bloqueada: 0, ok: 0, ja: 0}, total = 0;
+		var cont = {pendente: 0, erro: 0, usada: 0, bloqueada: 0, ok: 0, ja: 0}, total = 0;
 		vInutFaixas.forEach(function (f) { cont[f.status] = (cont[f.status] || 0) + 1; total += f.quantidade; });
 		var partes = [cont.pendente + ' pendente(s)'];
 		if (cont.ok) partes.push(cont.ok + ' inutilizada(s)');
 		if (cont.erro) partes.push(cont.erro + ' com erro');
+		if (cont.usada) partes.push(cont.usada + ' já usada(s) em nota na SEFAZ');
 		if (cont.ja) partes.push(cont.ja + ' já inutilizada(s) antes' + (vInutVerJa() ? '' : ' (ocultas)'));
 		var comVenda = vInutFaixas.filter(function (f) { return f.vendasChave > 0 && f.status !== 'ja' && f.status !== 'ok'; }).length;
 		if (comVenda) partes.push(comVenda + ' pendente(s) com venda com chave');
@@ -1444,6 +1499,14 @@
 		return f.status === 'ja' || f.status === 'ok';
 	}
 
+	// Tem inutilizacao gravada na faixa, inteira ou so em parte
+	function vInutTemXml(f) {
+		return vInutExportavel(f) || f.ja_inutilizados > 0 || (f.partesOk || []).length > 0;
+	}
+
+	// faixas desenhadas com o filtro atual
+	var vInutVisiveis = [];
+
 	function vInutAtualizarSel() {
 		var n = vInutFaixas.filter(function (f) { return f.sel && vInutSelecionavel(f); }).length;
 		$('#qtd_sel_inutnfce').text(n);
@@ -1451,6 +1514,9 @@
 		var nx = vInutFaixas.filter(function (f) { return f.sel && vInutExportavel(f); }).length;
 		$('#qtd_xml_sel_inutnfce').text(nx);
 		$('#btn-xml-sel-inutnfce').toggle(nx > 0);
+		var nf = vInutVisiveis.filter(vInutTemXml).length;
+		$('#qtd_xml_filtro_inutnfce').text(nf);
+		$('#btn-xml-filtro-inutnfce').toggle(nf > 0);
 		var visiveis = $('.inut-chk:not(:disabled)');
 		$('#chk_todas_inutnfce').prop('checked', visiveis.length > 0 && visiveis.filter(':checked').length === visiveis.length);
 	}
@@ -1472,9 +1538,12 @@
 
 	function vInutDesenhar() {
 		var filtro = $('#filtro_inutnfce').val() || '';
+		var serieFiltro = $('#filtro_serie_inutnfce').val() || '';
 		var campo = vInutOrdem.campo, dir = vInutOrdem.dir;
 		var lista = vInutFaixas.filter(function (f) {
-			// ja inutilizada antes fica oculta, a nao ser que o usuario peca para ver
+			if (serieFiltro && String(f.serie) !== serieFiltro) return false;
+			if (filtro === 'com_xml') return vInutTemXml(f);
+			// ja inutilizada antes: some da lista se "ver ja inutilizadas" estiver desmarcado
 			if (f.status === 'ja' && filtro !== 'ja' && !vInutVerJa()) return false;
 			if (filtro.indexOf('nfce:') === 0) {
 				// nfce:ESTADO ou nfce:ESTADO:SERIE
@@ -1498,6 +1567,7 @@
 			if (va !== vb) return (va < vb ? -1 : 1) * dir;
 			return a.idx - b.idx;
 		});
+		vInutVisiveis = lista;
 
 		var html = lista.map(function (f) {
 			var faixaTxt = f.inicio === f.fim ? f.inicio : (f.inicio + ' a ' + f.fim);
@@ -1510,12 +1580,13 @@
 				'<td><strong>' + vInutEsc(faixaTxt) + '</strong></td>' +
 				'<td>' + (f.quantidade >= 100 ? '<strong class="text-danger">' + f.quantidade + '</strong>' : f.quantidade) + '</td>' +
 				'<td>' + vInutVendasHtml(f) + '</td>' +
+				'<td class="inut-prot">' + vInutProtocoloHtml(f) + '</td>' +
 				'<td class="inut-status">' + f.statusHtml + '</td>' +
 				'<td><button type="button" class="btn btn-sm btn-light-success spinner-white spinner-right inut-btn' + (f.enviando ? ' spinner' : '') + '" ' +
 					((f.btnDisabled || f.enviando) ? 'disabled ' : '') + 'onclick="vInutConfirmar(' + f.idx + ')">' + f.btnTexto + '</button></td>' +
 			'</tr>';
 		}).join('');
-		$('#lista_inutnfce').html(html || '<tr><td colspan="9" class="text-center text-muted">Nenhuma faixa neste filtro.</td></tr>');
+		$('#lista_inutnfce').html(html || '<tr><td colspan="10" class="text-center text-muted">Nenhuma faixa neste filtro.</td></tr>');
 
 		$('.inut-sort').text('');
 		$('.inut-sort[data-campo="' + campo + '"]').text(dir === 1 ? '▲' : '▼');
@@ -1533,7 +1604,7 @@
 
 	function vInutConfirmar(idx) {
 		var f = vInutFaixas[idx];
-		if (!f || (f.status !== 'pendente' && f.status !== 'erro') || vInutProcessando) return;
+		if (!f || (f.status !== 'pendente' && f.status !== 'erro' && f.status !== 'usada') || vInutProcessando) return;
 		if (!vInutValidarJustificativa()) return;
 		if (!vInutValidarEmissor()) return;
 		if (!f.serie) {
@@ -1665,9 +1736,15 @@
 				setTimeout(parte, falhasRede * 5000);
 				return;
 			}
-			if (cStat === '102') {
+			// ja_inutilizada: rejeicao 563/256, o servidor gravou a faixa com o protocolo do motivo
+			if (cStat === '102' || e.ja_inutilizada) {
 				feitos.push([ini, fim]);
-				ultimoProt = vInutRespostaMsg(e);
+				ultimoProt = e.ja_inutilizada
+					? 'Já estava inutilizada na SEFAZ (retorno ' + cStat + ')'
+					: vInutRespostaMsg(e);
+				var nProt = e.infInut.nProt ? String(e.infInut.nProt) : '';
+				f.protocolos = f.protocolos || [];
+				if (nProt && f.protocolos.indexOf(nProt) === -1) f.protocolos.push(nProt);
 				if (fim >= f.pendentes[0][1]) f.pendentes.shift(); else f.pendentes[0][0] = fim + 1;
 				parte();
 				return;
@@ -1679,6 +1756,7 @@
 				parte();
 				return;
 			}
+			if (e && e.numero_usado) f.usadaAgora = true;
 			// sem resposta mesmo apos as tentativas: para o lote para nao insistir na SEFAZ
 			if (!cStat && falhasRede >= 3 && vInutLoteAtivo) vInutPararPedido = true;
 			terminar(false, vInutRespostaMsg(e));
@@ -1697,16 +1775,24 @@
 		f.btnTexto = ok ? 'OK' : 'Tentar de novo';
 		f.btnDisabled = ok;
 		f.rowClass = ok ? 'table-success' : '';
+		if (!ok && f.usadaAgora) {
+			f.status = 'usada';
+			f.statusHtml = vInutUsadaHtml(new Date().toLocaleDateString('pt-BR'));
+			f.btnTexto = 'Verificar de novo';
+		}
+		f.usadaAgora = false;
 		if (ok) f.ieUsada = vInutEmissorIe;
 
 		var row = $('#inut_row_' + idx);
 		if (row.length) {
 			row.attr('class', f.rowClass);
 			row.find('.inut-status').html(f.statusHtml);
+			row.find('.inut-prot').html(vInutProtocoloHtml(f));
 			row.children('td').eq(3).html(vInutIeHtml(f));
 			row.find('.inut-btn').removeClass('spinner').prop('disabled', f.btnDisabled).text(f.btnTexto);
 			if (ok) f.sel = false;
-			row.find('.inut-chk').prop('disabled', ok).prop('checked', !ok && !!f.sel);
+			if (f.status === 'usada') f.sel = false;
+			row.find('.inut-chk').prop('disabled', ok || f.status === 'usada').prop('checked', !ok && !!f.sel);
 		}
 		vInutResumo();
 	}
@@ -1773,7 +1859,7 @@
 			dangerMode: true
 		}).then(function (ok) {
 			if (!ok) return;
-			var okCount = 0, errCount = 0, pos = 0;
+			var okCount = 0, errCount = 0, usadaCount = 0, pos = 0;
 			vInutLoteAtivo = true;
 			vInutPararPedido = false;
 			$('#btn-inutilizar-sel-inutnfce, #btn-inutilizar-todas-inutnfce, #btn-inutilizar-semnfce-inutnfce').hide();
@@ -1787,14 +1873,16 @@
 					$('#btn-parar-inutnfce').hide();
 					vInutResumo();
 					swal(parou ? "Interrompido" : "Concluído",
-						okCount + " faixa(s) inutilizada(s), " + errCount + " com erro" + (parou ? ", " + (fila.length - pos) + " não enviada(s)" : "") + ". Confira na lista.",
-						(errCount || parou) ? "warning" : "success");
+						okCount + " faixa(s) inutilizada(s), " + errCount + " com erro" + (usadaCount ? ", " + usadaCount + " com número já usado na SEFAZ" : "") + (parou ? ", " + (fila.length - pos) + " não enviada(s)" : "") + ". Confira na lista.",
+						(errCount || usadaCount || parou) ? "warning" : "success");
 					return;
 				}
 				$('#resumo_inutnfce').text('Enviando ' + (pos + 1) + ' de ' + fila.length + '... (' + okCount + ' ok, ' + errCount + ' erro)');
 				var idx = fila[pos++];
 				vInutEnviar(idx, function (r) {
-					if (r) okCount++; else errCount++;
+					var usada = vInutFaixas[idx].status === 'usada';
+					if (r) okCount++; else if (usada) usadaCount++; else errCount++;
+					r = r || usada; // nao ha o que tentar de novo
 					vInutFaixas[idx].sel = !r; // deu erro: continua marcada para tentar de novo
 					var chk = $('.inut-chk[data-idx="' + idx + '"]');
 					chk.prop('checked', !r).prop('disabled', r);
@@ -1910,6 +1998,17 @@
 
 	var vInutEmissorConfig = {cnpj: '', ie: '', razao: ''};
 
+	// XML de tudo que aparece na lista com o filtro atual (sem precisar marcar)
+	function vInutXmlFiltradas() {
+		var faixas = vInutVisiveis.filter(vInutTemXml)
+			.map(function (f) { return { serie: f.serie, inicio: f.inicio, fim: f.fim }; });
+		if (!faixas.length) {
+			swal("Atenção", "Nenhuma faixa inutilizada neste filtro.", "warning");
+			return;
+		}
+		vInutBaixarXml(faixas);
+	}
+
 	function vInutXmlSelecionadas() {
 		var faixas = vInutFaixas.filter(function (f) { return f.sel && vInutExportavel(f); })
 			.map(function (f) { return { serie: f.serie, inicio: f.inicio, fim: f.fim }; });
@@ -1918,6 +2017,95 @@
 			return;
 		}
 		vInutBaixarXml(faixas);
+	}
+
+	// Baixa o ZIP devolvido pelo servidor (ou mostra o erro)
+	function vInutBaixarZip(url, fd, nomePadrao) {
+		return fetch(path + url, { method: 'POST', body: fd, credentials: 'same-origin' })
+			.then(function (r) {
+				if (!r.ok) return r.text().then(function (t) { throw new Error(t || ('Erro ' + r.status)); });
+				if ((r.headers.get('Content-Type') || '').indexOf('zip') === -1) throw new Error('O servidor não devolveu o arquivo. Entre no sistema de novo e tente outra vez.');
+				var m = (r.headers.get('Content-Disposition') || '').match(/filename="?([^";]+)"?/);
+				return r.blob().then(function (b) { return { blob: b, nome: m ? m[1] : nomePadrao }; });
+			})
+			.then(function (res) {
+				var a = document.createElement('a');
+				a.href = URL.createObjectURL(res.blob);
+				a.download = res.nome;
+				document.body.appendChild(a); a.click(); a.remove();
+				setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
+				return res.nome;
+			});
+	}
+
+	function vInutTransfExportar() {
+		var fd = new FormData();
+		fd.append('_token', $('#_token').val());
+		$('#btn-transf-exportar').prop('disabled', true);
+		vInutBaixarZip('frenteCaixa/exportarInutilizacoes', fd, 'inutilizacoes_dados.zip')
+			.then(function (nome) { swal("Pronto", "Arquivo baixado: " + nome + ". No outro servidor, abra esta mesma tela e clique em Importar dados.", "success"); })
+			.catch(function (e) { swal("Erro", String(e.message || e).substring(0, 400), "error"); })
+			.then(function () { $('#btn-transf-exportar').prop('disabled', false); });
+	}
+
+	var vInutTransfGrupos = [];
+
+	function vInutTransfEnviar(modo, chaves, sucesso) {
+		var input = document.getElementById('arquivo_transf_inut');
+		var file = input.files && input.files[0];
+		if (!file) return;
+		var fd = new FormData();
+		fd.append('_token', $('#_token').val());
+		fd.append('arquivo', file, file.name);
+		fd.append('modo', modo);
+		(chaves || []).forEach(function (k) { fd.append('cnpjs[]', k); });
+		$('#btn-transf-importar, #btn-transf-gravar').prop('disabled', true);
+		$.ajax({
+			type: 'POST', url: path + 'frenteCaixa/importarInutilizacoes', data: fd,
+			processData: false, contentType: false, dataType: 'json',
+			success: sucesso,
+			error: function (e) {
+				var msg = e.responseJSON && e.responseJSON.message ? e.responseJSON.message
+					: (e.status === 413 ? 'O arquivo passa do limite de upload deste servidor.' : 'Não foi possível importar o arquivo (erro ' + e.status + ').');
+				if (modo === 'previa') $('#box_transf_inut').hide();
+				swal("Erro", msg, "error");
+			},
+			complete: function () { $('#btn-transf-importar, #btn-transf-gravar').prop('disabled', false); }
+		});
+	}
+
+	function vInutTransfPrevia() {
+		$('#box_transf_inut').html('Conferindo o arquivo...').show();
+		vInutTransfEnviar('previa', null, function (res) {
+			vInutTransfGrupos = res.grupos || [];
+			var h = '<strong>Confira antes de gravar</strong> — CNPJ da Config Nota deste servidor: <strong>' + vInutEsc(res.cnpj_config || '(vazio)') + '</strong>' +
+				'<table class="table table-sm table-bordered mb-2 mt-1" style="background:#fff"><thead><tr><th></th><th>CNPJ</th><th>IE</th><th>Séries</th><th>Registros</th><th>Com XML</th><th>Novos</th><th>Completar dados</th><th>Já existem</th></tr></thead><tbody>';
+			vInutTransfGrupos.forEach(function (g, i) {
+				h += '<tr><td><input type="checkbox" class="transf-chk" data-i="' + i + '"' + (g.igual_config ? ' checked' : '') + '></td>' +
+					'<td><strong>' + vInutEsc(g.cnpj || 'sem CNPJ') + '</strong>' + (g.igual_config ? '' : '<br><small class="text-danger">diferente da Config Nota: marque só se for mesmo desta empresa</small>') + '</td>' +
+					'<td>' + vInutEsc(g.ie || 'sem IE') + '</td><td>' + vInutEsc(g.series.join(', ')) + '</td>' +
+					'<td>' + g.total + (g.usados ? '<br><small>' + g.usados + ' são números já usados (241)</small>' : '') + '</td><td>' + g.com_xml + '</td>' +
+					'<td>' + g.novos + '</td><td>' + g.completados + '</td><td>' + g.ja_existem + '</td></tr>';
+			});
+			h += '</tbody></table><button type="button" id="btn-transf-gravar" class="btn btn-sm btn-success mr-2" onclick="vInutTransfGravar()">Gravar CNPJs marcados neste banco</button>' +
+				'<button type="button" class="btn btn-sm btn-light" onclick="$(\'#box_transf_inut\').hide()">Cancelar</button>';
+			$('#box_transf_inut').html(h).show();
+		});
+	}
+
+	function vInutTransfGravar() {
+		var chaves = $('.transf-chk:checked').map(function () { return vInutTransfGrupos[$(this).data('i')].chave; }).get();
+		if (!chaves.length) {
+			swal("Atenção", "Marque pelo menos um CNPJ.", "warning");
+			return;
+		}
+		vInutTransfEnviar('gravar', chaves, function (res) {
+			var n = 0, c = 0, j = 0;
+			(res.grupos || []).forEach(function (g) { n += g.novos; c += g.completados; j += g.ja_existem; });
+			$('#box_transf_inut').hide();
+			vInutCarregarEmissor();
+			swal("Pronto", n + " inutilização(ões) gravada(s), " + c + " completada(s) e " + j + " já existia(m). Se a prévia estiver aberta, gere de novo.", "success");
+		});
 	}
 
 	function vInutBaixarXml(faixas) {
@@ -1930,20 +2118,9 @@
 			fd.append('serie', String($('#xml_inut_serie').val() || '').replace(/\D/g, ''));
 		}
 		swal("Gerando XML", "Aguarde. Na primeira vez as faixas antigas são montadas pelo protocolo e pode levar alguns segundos.", "info");
-		fetch(path + 'frenteCaixa/xmlInutilizacoes', { method: 'POST', body: fd, credentials: 'same-origin' })
-			.then(function (r) {
-				if (!r.ok) return r.text().then(function (t) { throw new Error(t || ('Erro ' + r.status)); });
-				var cd = r.headers.get('Content-Disposition') || '';
-				var m = cd.match(/filename="?([^";]+)"?/);
-				return r.blob().then(function (b) { return { blob: b, nome: m ? m[1] : 'inutilizacoes_nfce.zip' }; });
-			})
-			.then(function (res) {
-				var a = document.createElement('a');
-				a.href = URL.createObjectURL(res.blob);
-				a.download = res.nome;
-				document.body.appendChild(a); a.click(); a.remove();
-				setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
-				swal("Pronto", "ZIP baixado: " + res.nome + ". Dentro tem um XML por faixa e o resumo_inutilizacoes.csv.", "success");
+		vInutBaixarZip('frenteCaixa/xmlInutilizacoes', fd, 'inutilizacoes_nfce.zip')
+			.then(function (nome) {
+				swal("Pronto", "ZIP baixado: " + nome + ". Dentro tem um XML por faixa e o resumo_inutilizacoes.csv (faixas que já estavam inutilizadas na SEFAZ aparecem só no resumo, com o protocolo).", "success");
 			})
 			.catch(function (e) { swal("Erro", String(e.message || e).substring(0, 400), "error"); });
 	}
