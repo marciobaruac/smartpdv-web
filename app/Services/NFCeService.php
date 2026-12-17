@@ -2298,11 +2298,41 @@ Log::info('NFC-e | Cálculo de pagamento', [
                     Log::channel('nfce')->error('NFC-e inutilizacao.procInutNFe', ['erro' => $e->getMessage()]);
                 }
             }
+            // Ja inutilizada (563/256): guarda o pedido e a resposta reais, que trazem o protocolo
+            $this->ultimoXmlConsultaInutilizacao = null;
+            if (in_array((string) ($arr['infInut']['cStat'] ?? ''), ['563', '256'], true)) {
+                $this->ultimoXmlConsultaInutilizacao = self::juntarPedidoRetornoInutilizacao((string) $this->tools->lastRequest, (string) $response);
+            }
 
             return $arr;
         } catch (\Exception $e) {
             return $e->getMessage();
         }
+    }
+
+    /** Pedido + resposta da SEFAZ quando ela informa que a faixa ja esta inutilizada. */
+    public $ultimoXmlConsultaInutilizacao = null;
+
+    /**
+     * Junta pedido assinado e resposta da SEFAZ sem alterar nenhum dos dois (mantem o cStat recebido).
+     * O Complements::toAuthorize so aceita cStat 102.
+     */
+    public static function juntarPedidoRetornoInutilizacao(string $pedido, string $retorno): ?string
+    {
+        $partes = [];
+        foreach ([[$pedido, 'inutNFe'], [$retorno, 'retInutNFe']] as [$xml, $tag]) {
+            $dom = new \DOMDocument('1.0', 'UTF-8');
+            if ($xml === '' || !@$dom->loadXML($xml)) {
+                return null;
+            }
+            $no = $dom->getElementsByTagName($tag)->item(0);
+            if (!$no) {
+                return null;
+            }
+            $partes[] = $dom->saveXML($no);
+        }
+        return '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<ProcInutNFe versao="4.00" xmlns="http://www.portalfiscal.inf.br/nfe">' . implode('', $partes) . '</ProcInutNFe>';
     }
 
     /** procInutNFe da ultima inutilizacao aprovada (null se nao houve). */

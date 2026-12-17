@@ -1400,7 +1400,7 @@
 			h += '<button type="button" class="btn btn-sm btn-light-primary' + (h ? ' mt-1' : '') + '" onclick="vInutXmlLinha(' + f.idx + ', this)" title="Baixar o XML da inutilização desta faixa">' +
 				'<i class="la la-download"></i> XML' + (f.qtd_xml > 1 ? ' (' + f.qtd_xml + ')' : '') + '</button>';
 		} else if (vInutExportavel(f)) {
-			h += '<button type="button" class="btn btn-sm btn-light" onclick="vInutSemXml(' + f.idx + ')" title="Ver por que esta faixa não tem XML">Sem XML</button>';
+			h += '<button type="button" class="btn btn-sm btn-light-warning" onclick="vInutGerarXmlConsulta(' + f.idx + ')" title="Consulta a SEFAZ e salva a resposta, com o protocolo, em XML">Gerar XML</button>';
 		}
 		return h;
 	}
@@ -1419,16 +1419,50 @@
 			.then(function () { $(btn).prop('disabled', false); });
 	}
 
-	function vInutSemXml(idx) {
+	// Ja estava inutilizada: repete o pedido, e a SEFAZ responde com o protocolo. Essa resposta vira o XML
+	function vInutGerarXmlConsulta(idx) {
 		var f = vInutFaixas[idx];
-		if (!f) return;
-		var ps = f.protocolos || [];
-		swal("Sem XML no sistema",
-			"Série " + f.serie + ", número " + (f.inicio === f.fim ? f.inicio : f.inicio + " a " + f.fim) + ".\n" +
-			(ps.length
-				? "Já estava inutilizada na SEFAZ antes do envio por este sistema. A SEFAZ informou só o protocolo: " + ps.join(", ") + ".\n\nO XML original está com quem fez a inutilização na época (sistema antigo ou contador)."
-				: "A inutilização foi gravada sem protocolo e sem XML."),
-			"info");
+		if (!f || vInutProcessando) return;
+		var just = vInutValidarJustificativa();
+		if (!just || !vInutValidarEmissor()) return;
+		swal({
+			title: "Consultar na SEFAZ e gerar XML?",
+			text: "Série " + f.serie + ", número " + (f.inicio === f.fim ? f.inicio : f.inicio + " a " + f.fim) + "." + vInutTextoEmissor() +
+				"\n\nO sistema repete o pedido de inutilização. Como já está inutilizada, a SEFAZ responde informando o protocolo, e essa resposta é salva em XML.",
+			icon: "info",
+			buttons: ["Cancelar", "Consultar"]
+		}).then(function (ok) {
+			if (!ok) return;
+			vInutProcessando = true;
+			var acao = $('#inut_row_' + idx).find('.inut-acao');
+			acao.find('button').prop('disabled', true).text('Consultando...');
+			$.ajax({
+				type: 'POST', url: path + 'nf/inutilizarnfce', dataType: 'json',
+				data: {
+					justificativa: just, serie: f.serie, ano: $.trim($('#ano_inutnfce').val()),
+					nInicio: f.inicio, nFinal: f.fim,
+					cnpj_emissor: vInutCnpjTela(), ie_emissor: vInutIeTela(), _token: $('#_token').val()
+				},
+				success: fim,
+				error: function (x) { fim(x.responseJSON || 'Erro de comunicação'); }
+			});
+			function fim(e) {
+				vInutProcessando = false;
+				var temXml = e && (e.tem_xml || (e.infInut && String(e.infInut.cStat) === '102'));
+				if (temXml) {
+					f.qtd_xml = 1;
+					var nProt = e.infInut.nProt ? String(e.infInut.nProt) : '';
+					f.protocolos = f.protocolos || [];
+					if (nProt && f.protocolos.indexOf(nProt) === -1) f.protocolos.push(nProt);
+				}
+				var row = $('#inut_row_' + idx);
+				row.find('.inut-acao').html(vInutAcaoHtml(f));
+				row.find('.inut-prot').html(vInutProtocoloHtml(f));
+				vInutResumo();
+				if (temXml) vInutXmlLinha(idx, row.find('.inut-acao button').last());
+				else swal("XML não gerado", "Resposta: " + vInutRespostaMsg(e), "error");
+			}
+		});
 	}
 
 	function vInutProtocoloHtml(f) {
@@ -1784,7 +1818,7 @@
 				ultimoProt = e.ja_inutilizada
 					? 'Já estava inutilizada na SEFAZ (retorno ' + cStat + ')'
 					: vInutRespostaMsg(e);
-				if (!e.ja_inutilizada) f.qtd_xml = (f.qtd_xml || 0) + 1;
+				if (!e.ja_inutilizada || e.tem_xml) f.qtd_xml = (f.qtd_xml || 0) + 1;
 				var nProt = e.infInut.nProt ? String(e.infInut.nProt) : '';
 				f.protocolos = f.protocolos || [];
 				if (nProt && f.protocolos.indexOf(nProt) === -1) f.protocolos.push(nProt);
@@ -2163,7 +2197,7 @@
 		swal("Gerando XML", "Aguarde. Na primeira vez as faixas antigas são montadas pelo protocolo e pode levar alguns segundos.", "info");
 		vInutBaixarZip('frenteCaixa/xmlInutilizacoes', fd, 'inutilizacoes_nfce.zip')
 			.then(function (nome) {
-				swal("Pronto", "ZIP baixado: " + nome + ". Dentro tem um XML por faixa e o resumo_inutilizacoes.csv (faixas que já estavam inutilizadas na SEFAZ aparecem só no resumo, com o protocolo).", "success");
+				swal("Pronto", "ZIP baixado: " + nome + ". Dentro tem um XML por faixa e o resumo_inutilizacoes.csv (faixas que já estavam inutilizadas na SEFAZ só têm XML depois de clicar em Gerar XML na linha).", "success");
 			})
 			.catch(function (e) { swal("Erro", String(e.message || e).substring(0, 400), "error"); });
 	}

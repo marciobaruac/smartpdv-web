@@ -1121,9 +1121,11 @@ class FrontBoxController extends Controller
             $inutGravadas = NfceInutilizacao::doEmissorAtual($ieEmissor)->where('numero_inicio', '<=', max(array_column($parsed['ranges'], 'fim')))
                 ->where('numero_final', '>=', min(array_column($parsed['ranges'], 'inicio')))
                 ->toBase()
-                ->get(NfceInutilizacao::temColunaIe()
-                    ? ['serie', 'numero_inicio', 'numero_final', 'protocolo', 'status', 'ie']
-                    : ['serie', 'numero_inicio', 'numero_final', 'protocolo', 'status']);
+                ->get(array_merge(
+                    ['serie', 'numero_inicio', 'numero_final', 'protocolo', 'status'],
+                    NfceInutilizacao::temColunaIe() ? ['ie'] : [],
+                    NfceInutilizacao::temColunaXml() ? [DB::raw("(xml is not null and xml <> '') as tem_xml")] : []
+                ));
         }
 
         $vendasPorNumero = $this->vendasComNumeroNfce($parsed['ranges']);
@@ -1151,8 +1153,8 @@ class FrontBoxController extends Controller
                         $iesGravadas[(string) ($g->ie ?? '') !== '' ? (string) $g->ie : 'sem IE'] = true;
                         if (!empty($g->protocolo)) {
                             $protocolos[] = (string) $g->protocolo;
-                            // a que ja estava inutilizada na SEFAZ (563/256) nao tem XML aqui
-                            $qtdXml += $g->status === NfceInutilizacao::STATUS_JA_SEFAZ ? 0 : 1;
+                            // a que ja estava inutilizada na SEFAZ (563/256) so tem XML depois da consulta
+                            $qtdXml += $g->status !== NfceInutilizacao::STATUS_JA_SEFAZ || !empty($g->tem_xml) ? 1 : 0;
                         }
                     }
                 }
@@ -1371,8 +1373,9 @@ class FrontBoxController extends Controller
         }
 
         foreach ($lista as $inut) {
-            // pedido original feito fora do sistema: so entra no resumo, com o protocolo
-            if ($inut->status === NfceInutilizacao::STATUS_JA_SEFAZ) {
+            // pedido original feito fora do sistema: sem a consulta so entra no resumo, com o protocolo
+            $ehConsulta = $inut->status === NfceInutilizacao::STATUS_JA_SEFAZ;
+            if ($ehConsulta && empty($inut->xml)) {
                 continue;
             }
             $xml = $inut->xml;
@@ -1406,8 +1409,9 @@ class FrontBoxController extends Controller
             $nome = preg_match('/Id="ID(\d{41})"/', $xml, $m)
                 ? $m[1]
                 : ('serie' . $inut->serie . '_' . $inut->numero_inicio . '_' . $inut->numero_final);
-            $zip->addFromString($nome . '-procInutNFe.xml', $xml);
-            $xmls[$nome . '-procInutNFe.xml'] = $xml;
+            $nome .= $ehConsulta ? '-consulta-inutilizacao.xml' : '-procInutNFe.xml';
+            $zip->addFromString($nome, $xml);
+            $xmls[$nome] = $xml;
         }
 
         // Botao XML de uma linha: um arquivo so sai direto em .xml; faixa enviada em partes sai em ZIP
@@ -1430,7 +1434,9 @@ class FrontBoxController extends Controller
                 $inut->serie, $inut->numero_inicio, $inut->numero_final,
                 $inut->numero_final - $inut->numero_inicio + 1,
                 $inut->protocolo, (string) $inut->created_at, $inut->ie, $inut->cnpj,
-                $inut->status === NfceInutilizacao::STATUS_JA_SEFAZ ? 'sem XML: ja estava inutilizada na SEFAZ' : (empty($inut->xml) ? 'erro' : ($inut->xml_reconstruido ? 'reconstruido pelo protocolo' : 'retorno original SEFAZ')),
+                $inut->status === NfceInutilizacao::STATUS_JA_SEFAZ
+                    ? (empty($inut->xml) ? 'sem XML: ja estava inutilizada na SEFAZ' : 'consulta: resposta da SEFAZ com o protocolo')
+                    : (empty($inut->xml) ? 'erro' : ($inut->xml_reconstruido ? 'reconstruido pelo protocolo' : 'retorno original SEFAZ')),
             ]);
         }
         $zip->addFromString('resumo_inutilizacoes.csv', "\xEF\xBB\xBF" . implode("\r\n", $linhas));

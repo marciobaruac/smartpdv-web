@@ -409,7 +409,8 @@ class NotaFiscalController extends Controller
 					// nao impede o retorno da SEFAZ
 				}
 			}
-			$result = $this->tratarJaInutilizada($result, $serieInut, (int) $request->nInicio, (int) $request->nFinal, $emissorInut);
+			$result = $this->tratarJaInutilizada($result, $serieInut, (int) $request->nInicio, (int) $request->nFinal, $emissorInut,
+				$nfe_service->ultimoXmlConsultaInutilizacao);
 			// return response()->json($result, 200);
 			echo json_encode($result);
 		}catch(\Exception $e){
@@ -422,7 +423,7 @@ class NotaFiscalController extends Controller
 	 * SEFAZ rejeitou porque a faixa ja esta inutilizada (563/256): grava no sistema com o
 	 * protocolo que vem no motivo e avisa a tela (ja_inutilizada) para nao mostrar como erro.
 	 */
-	private function tratarJaInutilizada($result, int $serie, int $inicio, int $fim, array $emissor)
+	private function tratarJaInutilizada($result, int $serie, int $inicio, int $fim, array $emissor, ?string $xmlConsulta = null)
 	{
 		if (!is_array($result) || !isset($result['infInut']['cStat'])) {
 			return $result;
@@ -443,9 +444,10 @@ class NotaFiscalController extends Controller
 		}
 		$protocolo = NfceInutilizacao::protocoloDoMotivo((string) ($result['infInut']['xMotivo'] ?? ''));
 		try {
-			$inut = NfceInutilizacao::registrarJaInutilizada($serie, $inicio, $fim, $cStat, $protocolo, $emissor);
+			$inut = NfceInutilizacao::registrarJaInutilizada($serie, $inicio, $fim, $cStat, $protocolo, $emissor, $xmlConsulta);
 			$result['infInut']['nProt'] = $inut->protocolo;
 			$result['ja_inutilizada'] = true;
+			$result['tem_xml'] = !empty($inut->xml);
 		} catch (\Exception $e) {
 			// nao gravou: a tela continua mostrando a rejeicao original
 			\Log::error('[Inutilizacao] falha ao gravar faixa ja inutilizada', ['erro' => $e->getMessage()]);

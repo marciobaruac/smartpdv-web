@@ -27,7 +27,8 @@ class NfceInutilizacao extends Model
 
     /**
      * Numeracao que a SEFAZ informou ja estar inutilizada (retorno 563/256): o pedido original
-     * nao foi feito por aqui, entao nao ha XML e ele nao deve ser reconstruido.
+     * nao foi feito por aqui e nao deve ser reconstruido. O xml, quando existe, e a consulta:
+     * o nosso pedido repetido e a resposta da SEFAZ com o protocolo.
      */
     const STATUS_JA_SEFAZ = 'ja_inutilizado_sefaz';
 
@@ -79,7 +80,7 @@ class NfceInutilizacao extends Model
     }
 
     /** Grava a faixa que a SEFAZ informou ja estar inutilizada (sem duplicar). */
-    public static function registrarJaInutilizada(int $serie, int $inicio, int $fim, string $cStat, ?string $protocolo, array $emissor): self
+    public static function registrarJaInutilizada(int $serie, int $inicio, int $fim, string $cStat, ?string $protocolo, array $emissor, ?string $xmlConsulta = null): self
     {
         $inut = self::where('status', '<>', self::STATUS_USADO_SEFAZ)->firstOrNew(array_merge([
             'serie'         => $serie,
@@ -94,6 +95,10 @@ class NfceInutilizacao extends Model
         }
         if (empty($inut->protocolo)) {
             $inut->protocolo = $protocolo;
+        }
+        // nunca troca o XML de uma inutilizacao feita por este sistema
+        if ($inut->status === self::STATUS_JA_SEFAZ) {
+            $inut->fill(self::dadosXml($xmlConsulta));
         }
         $inut->save();
         return $inut;
@@ -115,6 +120,12 @@ class NfceInutilizacao extends Model
             return [];
         }
         return ['xml' => $xml, 'xml_reconstruido' => false];
+    }
+
+    public static function temColunaXml(): bool
+    {
+        self::dadosXml(null);
+        return (bool) self::$temColunaXml;
     }
 
     private static $temColunaIe = null;
