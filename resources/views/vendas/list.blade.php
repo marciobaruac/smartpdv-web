@@ -2521,34 +2521,103 @@
 
 	var vInutTransfGrupos = [];
 
+	var vInutTransfXhr = null;
+
+	function vInutTransfTamanho(bytes) {
+		return bytes >= 1048576 ? (bytes / 1048576).toFixed(1).replace('.', ',') + ' MB' : Math.ceil(bytes / 1024) + ' KB';
+	}
+
+	// Envia o arquivo mostrando em que etapa esta: 1 enviando (com %), 2 conferindo ou gravando
 	function vInutTransfEnviar(modo, chaves, sucesso) {
 		var input = document.getElementById('arquivo_transf_inut');
 		var file = input.files && input.files[0];
-		if (!file) return;
+		if (!file || vInutTransfXhr) return;
+		var gravar = modo === 'gravar', inicio = Date.now(), enviado = false, cancelado = false;
 		var fd = new FormData();
 		fd.append('_token', $('#_token').val());
 		fd.append('arquivo', file, file.name);
 		fd.append('modo', modo);
 		(chaves || []).forEach(function (k) { fd.append('cnpjs[]', k); });
-		$('#btn-transf-importar, #btn-transf-gravar').prop('disabled', true);
-		$.ajax({
+		$('#btn-transf-importar').prop('disabled', true);
+
+		$('#box_transf_inut').html(
+			'<div class="alert alert-light-primary py-3 mb-0" style="max-width:720px">' +
+				'<div class="mb-1"><strong>' + (gravar ? 'Gravando os dados neste banco' : 'Conferindo o arquivo (ainda não grava nada)') + '</strong></div>' +
+				'<div class="mb-2"><small>' + vInutEsc(file.name) + ' — ' + vInutTransfTamanho(file.size) + '</small></div>' +
+				'<div class="progress" style="height:18px"><div id="barra_transf_inut" class="progress-bar progress-bar-striped progress-bar-animated bg-success" style="width:0%">0%</div></div>' +
+				'<div class="mt-2"><span id="etapa_transf_inut"></span> <span id="tempo_transf_inut" class="text-muted"></span>' +
+				(gravar ? '' : ' <button type="button" id="btn-transf-cancelar" class="btn btn-xs btn-light-danger py-0 px-2 ml-2">Cancelar</button>') + '</div>' +
+			'</div>').show();
+		$('#btn-transf-cancelar').on('click', function () { cancelado = true; if (vInutTransfXhr) vInutTransfXhr.abort(); });
+
+		function etapa(txt, pct) {
+			$('#etapa_transf_inut').text(txt);
+			$('#barra_transf_inut').css('width', pct + '%').text(pct + '%');
+		}
+		function processando() {
+			if (enviado) return;
+			enviado = true;
+			etapa(gravar ? 'Etapa 2 de 2: gravando no banco. Não feche a tela.' : 'Etapa 2 de 2: conferindo os registros.', 100);
+			$('#barra_transf_inut').text('processando...');
+		}
+		etapa('Etapa 1 de 2: enviando o arquivo para o servidor.', 0);
+		var relogio = setInterval(function () {
+			var s = Math.round((Date.now() - inicio) / 1000);
+			$('#tempo_transf_inut').text('(' + (s >= 60 ? Math.floor(s / 60) + ' min ' : '') + (s % 60) + ' s)');
+		}, 1000);
+
+		vInutTransfXhr = $.ajax({
 			type: 'POST', url: path + 'frenteCaixa/importarInutilizacoes', data: fd,
-			processData: false, contentType: false, dataType: 'json',
-			success: sucesso,
-			error: function (e) {
-				var msg = e.responseJSON && e.responseJSON.message ? e.responseJSON.message
-					: (e.status === 413 ? 'O arquivo passa do limite de upload deste servidor.' : 'Não foi possível importar o arquivo (erro ' + e.status + ').');
-				if (modo === 'previa') $('#box_transf_inut').hide();
-				swal("Erro", msg, "error");
+			processData: false, contentType: false, dataType: 'json', timeout: 600000,
+			xhr: function () {
+				var x = $.ajaxSettings.xhr();
+				if (x.upload) {
+					x.upload.addEventListener('progress', function (e) {
+						if (!e.lengthComputable) return;
+						var pct = Math.floor(e.loaded * 100 / e.total);
+						if (pct >= 100) processando();
+						else etapa('Etapa 1 de 2: enviando o arquivo, ' + vInutTransfTamanho(e.loaded) + ' de ' + vInutTransfTamanho(e.total) + '.', pct);
+					});
+					x.upload.addEventListener('load', processando);
+				}
+				return x;
 			},
-			complete: function () { $('#btn-transf-importar, #btn-transf-gravar').prop('disabled', false); }
+			complete: function () {
+				clearInterval(relogio);
+				vInutTransfXhr = null;
+				$('#btn-transf-importar').prop('disabled', false);
+			},
+			success: sucesso,
+			error: function (e, tipo) {
+				if (cancelado) {
+					vInutTransfResultado('warning', 'Importação cancelada', 'Nada foi gravado.');
+					return;
+				}
+				var msg = e.responseJSON && e.responseJSON.message ? e.responseJSON.message
+					: (e.status === 413 ? 'O arquivo passa do limite de upload deste servidor.'
+					: (e.status === 419 ? 'A sessão expirou. Aperte F5, entre no sistema de novo e repita.'
+					: (tipo === 'timeout' || e.status === 0 || e.status === 502 || e.status === 504
+						? 'O servidor não respondeu.' + (gravar ? ' Importe o mesmo arquivo de novo para conferir: o que já foi gravado não duplica.' : ' Tente de novo.')
+						: 'Não foi possível importar o arquivo (erro ' + e.status + ').')));
+				vInutTransfResultado('danger', 'A importação não terminou', msg);
+				swal("Erro", msg, "error");
+			}
 		});
 	}
 
+	function vInutTransfResultado(cor, titulo, texto) {
+		$('#box_transf_inut').html('<div class="alert alert-light-' + cor + ' py-3 mb-0" style="max-width:720px"><strong>' + vInutEsc(titulo) + '</strong><br>' + vInutEsc(texto) + '</div>').show();
+	}
+
 	function vInutTransfPrevia() {
-		$('#box_transf_inut').html('Conferindo o arquivo...').show();
 		vInutTransfEnviar('previa', null, function (res) {
 			vInutTransfGrupos = res.grupos || [];
+			var total = 0, falta = 0;
+			vInutTransfGrupos.forEach(function (g) { total += g.total; falta += g.novos + g.completados; });
+			if (!falta) {
+				vInutTransfResultado('success', 'Nada para importar', 'Os ' + total + ' registros deste arquivo já estão gravados neste banco.');
+				return;
+			}
 			var h = '<strong>Confira antes de gravar</strong> — CNPJ da Config Nota deste servidor: <strong>' + vInutEsc(res.cnpj_config || '(vazio)') + '</strong>' +
 				'<table class="table table-sm table-bordered mb-2 mt-1" style="background:#fff"><thead><tr><th></th><th>CNPJ</th><th>IE</th><th>Séries</th><th>Registros</th><th>Com XML</th><th>Novos</th><th>Completar dados</th><th>Já existem</th></tr></thead><tbody>';
 			vInutTransfGrupos.forEach(function (g, i) {
@@ -2573,9 +2642,10 @@
 		vInutTransfEnviar('gravar', chaves, function (res) {
 			var n = 0, c = 0, j = 0;
 			(res.grupos || []).forEach(function (g) { n += g.novos; c += g.completados; j += g.ja_existem; });
-			$('#box_transf_inut').hide();
+			var txt = n + " registro(s) gravado(s), " + c + " completado(s) e " + j + " já existia(m). Se a prévia estiver aberta, gere de novo.";
+			vInutTransfResultado('success', 'Importação concluída', txt);
 			vInutCarregarEmissor();
-			swal("Pronto", n + " inutilização(ões) gravada(s), " + c + " completada(s) e " + j + " já existia(m). Se a prévia estiver aberta, gere de novo.", "success");
+			swal("Importação concluída", txt, "success");
 		});
 	}
 
