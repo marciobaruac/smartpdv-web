@@ -2224,6 +2224,14 @@
 				parte();
 				return;
 			}
+			// 256: algum numero da faixa ja esta inutilizado e a SEFAZ recusa a faixa toda. Divide ao meio
+			// ate isolar esse numero (sozinho, ele e gravado com o protocolo) e inutiliza os outros
+			if (cStat === '256' && fim > ini) {
+				var meio = Math.floor((ini + fim) / 2);
+				f.pendentes.splice(0, 1, [ini, meio], [meio + 1, f.pendentes[0][1]]);
+				parte();
+				return;
+			}
 			if (e && e.numero_usado) f.usadaAgora = true;
 			// sem resposta mesmo apos as tentativas: para o lote para nao insistir na SEFAZ
 			if (!cStat && falhasRede >= 3 && vInutLoteAtivo) vInutPararPedido = true;
@@ -2614,11 +2622,15 @@
 			vInutTransfGrupos = res.grupos || [];
 			var total = 0, falta = 0;
 			vInutTransfGrupos.forEach(function (g) { total += g.total; falta += g.novos + g.completados; });
+			var sobre = 'Arquivo gerado em ' + (res.gerado_em || '?') + (res.origem ? ', no servidor ' + res.origem : '') + ', com ' + total + ' registro(s). Este banco tem ' + res.total_banco + '.';
 			if (!falta) {
-				vInutTransfResultado('success', 'Nada para importar', 'Os ' + total + ' registros deste arquivo já estão gravados neste banco.');
+				vInutTransfResultado('warning', 'Nada novo neste arquivo', 'Tudo que está nele já está gravado aqui. ' + sobre +
+					(res.mesmo_servidor ? ' Este arquivo foi exportado deste mesmo servidor.' : '') +
+					' Se ainda falta inutilização aqui, exporte de novo no OUTRO servidor, onde ela aparece com protocolo, e importe esse arquivo novo.');
 				return;
 			}
-			var h = '<strong>Confira antes de gravar</strong> — CNPJ da Config Nota deste servidor: <strong>' + vInutEsc(res.cnpj_config || '(vazio)') + '</strong>' +
+			var h = '<div class="alert alert-light-warning py-2 mb-2" style="max-width:720px"><strong>Ainda não foi gravado: ' + falta + ' registro(s) para importar.</strong> Confira e clique no botão verde abaixo da tabela.<br><small>' + vInutEsc(sobre) + '</small></div>' +
+				'<strong>Confira antes de gravar</strong> — CNPJ da Config Nota deste servidor: <strong>' + vInutEsc(res.cnpj_config || '(vazio)') + '</strong>' +
 				'<table class="table table-sm table-bordered mb-2 mt-1" style="background:#fff"><thead><tr><th></th><th>CNPJ</th><th>IE</th><th>Séries</th><th>Registros</th><th>Com XML</th><th>Novos</th><th>Completar dados</th><th>Já existem</th></tr></thead><tbody>';
 			vInutTransfGrupos.forEach(function (g, i) {
 				h += '<tr><td><input type="checkbox" class="transf-chk" data-i="' + i + '"' + (g.igual_config ? ' checked' : '') + '></td>' +

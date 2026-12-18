@@ -97,6 +97,7 @@ class InutilizacaoTransferController extends Controller
             'formato'   => self::FORMATO,
             'versao'    => 1,
             'gerado_em' => date('Y-m-d H:i:s'),
+            'origem'    => $request->getHost(),
             'registros' => $registros,
         ], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE));
         $zip->addFromString('resumo.csv', "\xEF\xBB\xBF" . implode("\r\n", $csv));
@@ -105,7 +106,9 @@ class InutilizacaoTransferController extends Controller
             return response('Não foi possível gravar o arquivo ZIP.', 500);
         }
 
-        $nome = 'inutilizacoes_dados' . ($cnpj !== '' ? '_' . $cnpj : '') . '_' . date('Ymd_His') . '.zip';
+        // servidor e quantidade no nome: com so a data, e facil importar o arquivo do proprio servidor
+        $nome = 'inutilizacoes_dados_de_' . preg_replace('/[^a-z0-9.-]/i', '', $request->getHost()) . '_' . count($registros) . 'registros'
+            . ($cnpj !== '' ? '_' . $cnpj : '') . '_' . date('Ymd_His') . '.zip';
         return response()->download($zipPath, $nome, ['Content-Type' => 'application/zip'])->deleteFileAfterSend(true);
     }
 
@@ -122,7 +125,7 @@ class InutilizacaoTransferController extends Controller
 
         $zip = null;
         try {
-            [$zip, $registros] = $this->lerArquivo();
+            [$zip, $registros, $info] = $this->lerArquivo();
             $gravar = $request->modo === 'gravar';
             $cnpjs = array_map('strval', (array) $request->input('cnpjs', []));
             if ($gravar && !$cnpjs) {
@@ -216,13 +219,16 @@ class InutilizacaoTransferController extends Controller
             }
             return response()->json([
                 'ok' => true, 'gravado' => $gravar, 'cnpj_config' => $cnpjConfig,
+                'gerado_em' => $info['gerado_em'], 'origem' => $info['origem'],
+                'mesmo_servidor' => $info['origem'] !== '' && $info['origem'] === $request->getHost(),
+                'total_banco' => DB::table('nfce_inutilizacoes')->count(),
                 'grupos' => array_values($grupos),
             ]);
         } catch (\InvalidArgumentException $e) {
             return response()->json(['ok' => false, 'message' => $e->getMessage()], 400);
         } catch (\Exception $e) {
             Log::error('[Inutilizacao] falha ao importar dados', ['erro' => $e->getMessage()]);
-            return response()->json(['ok' => false, 'message' => 'Não foi possível importar; nada foi gravado. Detalhe no log do sistema.'], 500);
+            return response()->json(['ok' => false, 'message' => 'A importação parou no meio. Importe o mesmo arquivo de novo: o que já foi gravado não duplica. Detalhe no log do sistema.'], 500);
         }
     }
 
@@ -237,7 +243,7 @@ class InutilizacaoTransferController extends Controller
         return null;
     }
 
-    /** Abre o ZIP enviado e devolve [ZipArchive, registros validados]. */
+    /** Abre o ZIP enviado e devolve [ZipArchive, registros validados, origem e data do arquivo]. */
     private function lerArquivo(): array
     {
         $f = $_FILES['arquivo'] ?? null;
@@ -266,7 +272,11 @@ class InutilizacaoTransferController extends Controller
         foreach ($json['registros'] as $i => $r) {
             $registros[] = $this->validar((array) $r, $i + 1, $zip);
         }
-        return [$zip, $registros];
+        $gerado = strtotime((string) ($json['gerado_em'] ?? ''));
+        return [$zip, $registros, [
+            'gerado_em' => $gerado ? date('d/m/Y H:i', $gerado) : '',
+            'origem'    => mb_substr((string) ($json['origem'] ?? ''), 0, 100),
+        ]];
     }
 
     private function validar(array $r, int $linha, \ZipArchive $zip): array
