@@ -1569,6 +1569,12 @@ class FrontBoxController extends Controller
             if ($request->filled('gravar')) {
                 $res = $consulta->gravarChave($res);
             }
+            // nota que nao esta em nenhuma venda daqui: marca o numero como usado, para nao ser inutilizado
+            if ($request->filled('gravar') && $res['chave'] && $res['situacao'] !== 'indefinida' && empty($res['gravada'])) {
+                NfceInutilizacao::registrarUsado($serie, $numero, NfceInutilizacao::dadosEmissor($ie, $cnpj));
+                NfceInutilizacao::salvarConsultaUsado($serie, $numero, $ie, $res['protocolo'],
+                    \App\Services\NfceConsultaNumero::retornoConsulta($brutos[$res['chave']] ?? ''));
+            }
             $res['tem_xml'] = $res['chave'] && $this->xmlCompletoNfce($res['chave'], $res['venda']['id'] ?? 0) !== null;
             return response()->json(array_merge(['ok' => true], $res));
         } catch (\Throwable $e) {

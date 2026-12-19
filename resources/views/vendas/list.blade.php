@@ -1243,13 +1243,15 @@
 	 * NFC-e com chave (aprovada/pendente/cancelada) e, se a faixa contem o proximo numero
 	 * do PDV, tudo dali para frente (senao as proximas vendas seriam rejeitadas).
 	 */
-	function vInutSepararLivres(idx) {
+	// todos: consulta a faixa inteira (a SEFAZ respondeu 241, mas nao diz qual numero tem nota)
+	function vInutSepararLivres(idx, todos) {
 		var f = vInutFaixas[idx];
 		if (!f || vInutProcessando || vInutLoteAtivo) return;
 		var usados = {}, maior = 0;
 		(f.vendas_bloqueio || []).forEach(function (v) { if (v.numero) usados[v.numero] = true; });
 		(f.numeros_aprovados || []).forEach(function (n) { usados[n] = true; });
 		Object.keys(usados).forEach(function (n) { maior = Math.max(maior, parseInt(n, 10)); });
+		if (todos) maior = f.fim;
 		var base = (f.pendentes && f.pendentes.length) ? f.pendentes : [[f.inicio, f.fim]];
 
 		// numero sem nota no meio dos usados: a venda pode estar "rejeitada" aqui e autorizada na SEFAZ
@@ -1258,6 +1260,10 @@
 			for (var n = p[0]; n <= Math.min(p[1], maior); n++) if (!usados[n]) duvidas.push(n);
 		});
 		if (!duvidas.length) { vInutSepararLivresFim(f, usados, []); return; }
+		if (todos && duvidas.length > 60) {
+			swal("Faixa grande", "São " + duvidas.length + " números para consultar um a um. Mude \"Máx. números por envio\" para 50 e clique em Tentar de novo: a SEFAZ aceita os pedaços livres e para no pedaço que tem nota.", "warning");
+			return;
+		}
 		if (duvidas.length > 60) {
 			swal("Atenção", "Há " + duvidas.length + " números sem nota no meio dos já usados, e são muitos para consultar um a um. Eles serão enviados como livres; a SEFAZ recusa os que já tiverem nota.", "warning")
 				.then(function () { vInutSepararLivresFim(f, usados, []); });
@@ -1285,7 +1291,8 @@
 				if (c.chave || c.situacao === 'inutilizada') usados[n] = c.chave ? true : 'inutilizada';
 				if (c.chave) {
 					achadas.push(n);
-					f.numeros_aprovados = (f.numeros_aprovados || []).concat([n]);
+					if (c.gravada) f.numeros_aprovados = (f.numeros_aprovados || []).concat([n]);
+					else usados[n] = 'usada'; // nota sem venda neste sistema
 				}
 				setTimeout(proxima, 1000);
 			});
@@ -1294,7 +1301,7 @@
 
 	function vInutSepararLivresFim(f, usados, achadas) {
 		var tipos = {};
-		Object.keys(usados).forEach(function (n) { tipos[n] = usados[n] === 'inutilizada' ? 'avulsa' : 'chave'; });
+		Object.keys(usados).forEach(function (n) { tipos[n] = usados[n] === 'inutilizada' ? 'avulsa' : (usados[n] === 'usada' ? 'usada' : 'chave'); });
 		(f.vendas_bloqueio || []).forEach(function (v) { if (/^CANCELADO$/i.test(v.estado)) tipos[v.numero] = 'nota'; });
 		(f.numeros_aprovados || []).forEach(function (n) { tipos[n] = 'nota'; });
 		var base = (f.pendentes && f.pendentes.length) ? f.pendentes : [[f.inicio, f.fim]];
@@ -1306,11 +1313,11 @@
 			var falta = b < base.length && n >= base[b][0];
 			var tipo = !falta ? 'ja' : (tipos[n] || (f.contemProximo && n >= vInutPdv.proximo ? 'pdv' : 'livre'));
 			var ult = partes[partes.length - 1];
-			if (ult && ult.tipo === tipo) ult.fim = n; else partes.push({ inicio: n, fim: n, tipo: tipo });
+			if (ult && ult.tipo === tipo && tipo !== 'usada') ult.fim = n; else partes.push({ inicio: n, fim: n, tipo: tipo });
 		}
 		function soma(t) { return partes.reduce(function (s, p) { return s + (p.tipo === t ? p.fim - p.inicio + 1 : 0); }, 0); }
 		var txtAchadas = achadas.length ? "\n\nA consulta na SEFAZ achou nota em: " + achadas.join(', ') + "." : "";
-		if (!soma('livre') && !soma('avulsa') && !soma('nota')) {
+		if (!soma('livre') && !soma('avulsa') && !soma('nota') && !soma('usada')) {
 			swal("Nada livre", "Não sobrou número livre para inutilizar nesta faixa" + (f.contemProximo ? " (o restante é a numeração atual do PDV; corrija o contador da série " + f.serie + " e gere a prévia de novo)." : "."), "warning");
 			return;
 		}
@@ -1358,7 +1365,7 @@
 				var livres = soma('livre') + soma('avulsa');
 				swal("Separado", "A faixa " + f.inicio + " a " + f.fim + " virou " + linhas.length + " linhas (" + rotulo + ".1 a " + rotulo + "." + linhas.length + "):\n" +
 					"• " + livres + " número(s) livre(s): botão Inutilizar\n" +
-					"• " + soma('nota') + " número(s) com nota: botão XML das notas" +
+					"• " + (soma('nota') + soma('usada')) + " número(s) com nota: botão de XML na linha" +
 					(soma('chave') ? "\n• " + soma('chave') + " número(s) com NFC-e ainda não autorizada" : "") +
 					(soma('pdv') ? "\n• " + soma('pdv') + " número(s) da numeração atual do PDV" : "") +
 					(soma('ja') ? "\n• " + soma('ja') + " número(s) já inutilizado(s)" : "") +
@@ -2233,6 +2240,7 @@
 				return;
 			}
 			if (e && e.numero_usado) f.usadaAgora = true;
+			f.temUsado = cStat === '241' && fim > ini;
 			// sem resposta mesmo apos as tentativas: para o lote para nao insistir na SEFAZ
 			if (!cStat && falhasRede >= 3 && vInutLoteAtivo) vInutPararPedido = true;
 			terminar(false, vInutRespostaMsg(e));
@@ -2248,6 +2256,12 @@
 		f.statusHtml = ok
 			? '<span class="badge badge-light-success">Inutilizada</span> <small>' + vInutEsc(msg) + '</small>'
 			: '<span class="badge badge-light-danger">Erro</span> <small>' + vInutEsc(msg) + '</small>';
+		if (!ok && f.temUsado) {
+			f.statusHtml = '<span class="badge badge-warning">Tem número com nota nesta faixa</span> <small>A SEFAZ recusou (241), mas não diz qual.</small>' +
+				'<br><button type="button" class="btn btn-xs btn-warning py-0 px-2 mt-1" style="font-size:11px" onclick="vInutSepararLivres(' + idx + ', true)">verificar quais têm nota</button>' +
+				'<br><small class="text-muted">' + vInutEsc(msg) + '</small>';
+		}
+		f.temUsado = false;
 		f.btnTexto = ok ? 'OK' : 'Tentar de novo';
 		f.btnDisabled = ok;
 		f.rowClass = ok ? 'table-success' : '';
