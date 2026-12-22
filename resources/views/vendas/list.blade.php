@@ -798,7 +798,7 @@
 	<div class="modal-dialog modal-xl" role="document" style="max-width: 96vw; margin: 1.5vh auto;">
 		<div class="modal-content">
 			<div class="modal-header">
-				<h5 class="modal-title">INUTILIZAÇÃO DE NÚMERO(s) DE NFC-e </h5>
+				<h5 class="modal-title">INUTILIZAÇÃO DE NÚMERO(s) DE NFC-e <small class="text-muted" style="font-size:11px" title="Se aparecer outra versão, o servidor não foi atualizado: git pull e php artisan view:clear">versão 22/12 — verificação automática</small></h5>
 				<button type="button" class="close" data-dismiss="modal" aria-label="Close">
 					x
 				</button>
@@ -1243,6 +1243,44 @@
 	 * NFC-e com chave (aprovada/pendente/cancelada) e, se a faixa contem o proximo numero
 	 * do PDV, tudo dali para frente (senao as proximas vendas seriam rejeitadas).
 	 */
+	// Faixas que a SEFAZ recusou com 241: verifica sozinho, uma por vez, quais numeros tem nota.
+	// So consulta; nao inutiliza nada.
+	var vInutAutoFila = [], vInutAutoAtivo = false, vInutAutoResumo = [];
+
+	function vInutHtml241(idx, msg) {
+		return '<span class="badge badge-warning">Tem número com nota nesta faixa</span> <small>A SEFAZ recusou (241), mas não diz qual.</small>' +
+			'<br><button type="button" class="btn btn-xs btn-warning py-0 px-2 mt-1" style="font-size:11px" onclick="vInutSepararLivres(' + idx + ', true)">verificar quais têm nota</button>' +
+			'<br><small class="text-muted">' + vInutEsc(msg || '') + '</small>';
+	}
+
+	function vInutVerificarFila() {
+		if (vInutAutoAtivo || vInutProcessando || vInutLoteAtivo) return;
+		var f = vInutAutoFila.shift();
+		if (!f) {
+			if (vInutAutoResumo.length) {
+				swal("Verificação automática", vInutAutoResumo.join("\n\n") + "\n\nNada foi inutilizado. Os números livres ficaram com o botão Inutilizar.", "info");
+				vInutAutoResumo = [];
+			}
+			return;
+		}
+		if (vInutFaixas[f.idx] !== f) { vInutVerificarFila(); return; } // a linha ja foi trocada
+		vInutAutoAtivo = f;
+		vInutSepararLivres(f.idx, true);
+	}
+
+	// fim de uma separacao (com ou sem sucesso): segue a fila automatica
+	function vInutSeparou() {
+		var f = vInutAutoAtivo;
+		if (!f) return;
+		vInutAutoAtivo = false;
+		// nao separou (sem resposta, faixa grande...): a linha volta a ter o botao para tentar na mao
+		if (vInutFaixas[f.idx] === f) {
+			f.statusHtml = vInutHtml241(f.idx, f.msg241);
+			$('#inut_row_' + f.idx).find('.inut-status').html(f.statusHtml);
+		}
+		setTimeout(vInutVerificarFila, 300);
+	}
+
 	// todos: consulta a faixa inteira (a SEFAZ respondeu 241, mas nao diz qual numero tem nota)
 	function vInutSepararLivres(idx, todos) {
 		var f = vInutFaixas[idx];
@@ -1261,6 +1299,7 @@
 		});
 		if (!duvidas.length) { vInutSepararLivresFim(f, usados, []); return; }
 		if (todos && duvidas.length > 60) {
+			if (vInutAutoAtivo) { vInutSeparou(); return; } // grande demais para consultar sozinho: fica o botao
 			swal("Faixa grande", "São " + duvidas.length + " números para consultar um a um. Mude \"Máx. números por envio\" para 50 e clique em Tentar de novo: a SEFAZ aceita os pedaços livres e para no pedaço que tem nota.", "warning");
 			return;
 		}
@@ -1286,6 +1325,7 @@
 					vInutProcessando = false;
 					vInutDesenhar();
 					swal("Não separado", "Não deu para confirmar o número " + n + " na SEFAZ. " + (c ? c.message : '') + " Tente de novo.", "error");
+					vInutSeparou();
 					return;
 				}
 				if (c.chave || c.situacao === 'inutilizada') usados[n] = c.chave ? true : 'inutilizada';
@@ -1319,6 +1359,7 @@
 		var txtAchadas = achadas.length ? "\n\nA consulta na SEFAZ achou nota em: " + achadas.join(', ') + "." : "";
 		if (!soma('livre') && !soma('avulsa') && !soma('nota') && !soma('usada')) {
 			swal("Nada livre", "Não sobrou número livre para inutilizar nesta faixa" + (f.contemProximo ? " (o restante é a numeração atual do PDV; corrija o contador da série " + f.serie + " e gere a prévia de novo)." : "."), "warning");
+			vInutSeparou();
 			return;
 		}
 
@@ -1346,6 +1387,7 @@
 				if (linhas.some(function (r) { return !r; })) {
 					vInutDesenhar();
 					swal("Não separado", "O servidor não devolveu todos os trechos. Tente de novo.", "error");
+					vInutSeparou();
 					return;
 				}
 				// a primeira fica no lugar da original e as outras vao para o fim do array: nao muda o indice de ninguem
@@ -1363,6 +1405,12 @@
 				var tr = document.getElementById('inut_row_' + f.idx);
 				if (tr && tr.scrollIntoView) tr.scrollIntoView({ block: 'nearest' });
 				var livres = soma('livre') + soma('avulsa');
+				if (vInutAutoAtivo) {
+					vInutAutoResumo.push("Faixa " + f.inicio + " a " + f.fim + " (série " + f.serie + "): " + (achadas.length ? "nota em " + achadas.join(', ') : "nenhuma nota achada") +
+						"; " + livres + " número(s) livre(s).");
+					vInutSeparou();
+					return;
+				}
 				swal("Separado", "A faixa " + f.inicio + " a " + f.fim + " virou " + linhas.length + " linhas (" + rotulo + ".1 a " + rotulo + "." + linhas.length + "):\n" +
 					"• " + livres + " número(s) livre(s): botão Inutilizar\n" +
 					"• " + (soma('nota') + soma('usada')) + " número(s) com nota: botão de XML na linha" +
@@ -1375,6 +1423,7 @@
 				vInutProcessando = false;
 				vInutDesenhar();
 				swal("Não separado", "O servidor não respondeu. Tente de novo.", "error");
+				vInutSeparou();
 			}
 		});
 	}
@@ -2257,9 +2306,12 @@
 			? '<span class="badge badge-light-success">Inutilizada</span> <small>' + vInutEsc(msg) + '</small>'
 			: '<span class="badge badge-light-danger">Erro</span> <small>' + vInutEsc(msg) + '</small>';
 		if (!ok && f.temUsado) {
-			f.statusHtml = '<span class="badge badge-warning">Tem número com nota nesta faixa</span> <small>A SEFAZ recusou (241), mas não diz qual.</small>' +
-				'<br><button type="button" class="btn btn-xs btn-warning py-0 px-2 mt-1" style="font-size:11px" onclick="vInutSepararLivres(' + idx + ', true)">verificar quais têm nota</button>' +
-				'<br><small class="text-muted">' + vInutEsc(msg) + '</small>';
+			f.msg241 = msg;
+			f.statusHtml = vInutHtml241(idx, msg);
+		}
+		if (!ok && f.temUsado && f.quantidade <= 60) {
+			f.statusHtml = '<span class="badge badge-light-info">A SEFAZ recusou (241): verificando sozinho quais números têm nota...</span><br><small class="text-muted">' + vInutEsc(msg) + '</small>';
+			f.verificarSozinho = true;
 		}
 		f.temUsado = false;
 		f.btnTexto = ok ? 'OK' : 'Tentar de novo';
@@ -2285,6 +2337,12 @@
 			row.find('.inut-chk').prop('disabled', ok).prop('checked', !ok && !!f.sel);
 		}
 		vInutResumo();
+		// depois de desenhar a linha: a verificacao troca a linha por outras
+		if (f.verificarSozinho) {
+			f.verificarSozinho = false;
+			vInutAutoFila.push(f);
+			setTimeout(vInutVerificarFila, 300);
+		}
 	}
 
 	var vInutLoteAtivo = false;
@@ -2362,6 +2420,7 @@
 					vInutPararPedido = false;
 					$('#btn-parar-inutnfce').hide();
 					vInutResumo();
+					setTimeout(vInutVerificarFila, 300);
 					swal(parou ? "Interrompido" : "Concluído",
 						okCount + " faixa(s) inutilizada(s), " + errCount + " com erro" + (usadaCount ? ", " + usadaCount + " com número já usado na SEFAZ" : "") + (parou ? ", " + (fila.length - pos) + " não enviada(s)" : "") + ". Confira na lista.",
 						(errCount || usadaCount || parou) ? "warning" : "success");
